@@ -175,13 +175,13 @@ flowchart TB
     end
 
     subgraph INFRA["⑦ 外部服务 · 解析服务 / 沙盒 / 通信模块 / 数据库"]
-        I4["LLM 服务<br/>DeepSeek · OpenAI · Ollama"]
+        I4["LLM 服务<br/>Ollama · vLLM · SGLang"]
+        I3[("MongoDB · GridFS<br/>九集合 + 插图本体")]
         I6["Surya 2 服务<br/>surya_doc_parse_service"]
         I7["Unlimited-OCR 服务<br/>unlimited_ocr_service · 官网 API"]
         I1["draw-sandbox :8090<br/>绘图沙盒"]
         I2["agent_comm_service<br/>Redis Streams · 通信网关"]
         I5["学术检索<br/>OpenAlex · Semantic Scholar"]
-        I3[("MongoDB · GridFS<br/>九集合 + 插图本体")]
     end
 
     %% ── 表示层 → 应用层 ──
