@@ -22,7 +22,18 @@
 window.R2ItemUl = function (env) {
   "use strict";
   const { el, splitSentences, bodyRunOf, mathBlockOf, mathSizePx,
-          katexReady, katexRender, _katexBoxes, itemById, nextOrd, pages } = env;
+          katexReady, katexRender, _katexBoxes, itemById, nextOrd, pages,
+          looksLikeCite } = env;
+
+  /* 编号式文献引用（`[12]` / `[10, 30, 33, 34]`）的兜底判据：与 `r2-math.js` 的
+     `looksLikeCite` 同口径。解析侧（尤其在线 unlimited-ocr）会把方括号数字整段包进
+     `$…$` 并当成行内公式下发；若真按公式渲染，那一截字符就被 KaTeX 宿主替掉、
+     **不在任何 `[data-g]` span 里** → `r2-refs.js` 的 `.cite` 标记无处可打，
+     多篇文献引用点不出卡片。所以这里一律按正文处理（定界符已由/后端摘掉）。 */
+  const UL_CITE_RE = /^\[\s*\d{1,3}(?:\s*[,;，、\-\u2013\u2014]\s*\d{1,3})*\s*\]$/;
+  const ulIsCite = (typeof looksLikeCite === "function")
+    ? looksLikeCite
+    : (s) => UL_CITE_RE.test(String(s == null ? "" : s).trim());
 
   /* 旧数据兼容：老 doc.json 里定界符没摘（文本还留着 `$ x(t) \\in \\mathbb{R}^N $`），
      解析侧没下发 `t.math`，公式就只能看见 LaTeX 源码。这里按与后端
@@ -284,6 +295,7 @@ window.R2ItemUl = function (env) {
       const a = m && m.a | 0, b = m && m.b | 0;
       const latex = String((m && m.latex) || "").trim();
       if (!latex || !(b > a) || a < 0 || b > canonical.length) continue;
+      if (ulIsCite(latex)) continue;      // 编号引用不是公式（否则引用卡片点不出来）
       out.push({ a, b, latex });
     }
     return out.length ? out : null;

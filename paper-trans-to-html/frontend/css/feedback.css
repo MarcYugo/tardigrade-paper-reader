@@ -1,0 +1,33 @@
+/* ---------- 遮罩 / 通知 / 进度 ---------- */
+.overlay {
+  position: fixed; inset: 0; background: rgba(30, 40, 60, .45);
+  display: none; align-items: center; justify-content: center; z-index: 90;
+}
+.overlay.show { display: flex; }
+.overlay-card {
+  background: var(--card); border-radius: 14px; padding: 26px 34px; text-align: center;
+  box-shadow: 0 20px 60px rgba(0,0,0,.25); min-width: 260px;
+}
+.spinner {
+  width: 30px; height: 30px; margin: 0 auto 14px; border-radius: 50%;
+  border: 3px solid var(--accent-soft); border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.notice {
+  max-width: 800px; margin: 12px auto 0; padding: 10px 14px; border-radius: 10px;
+  background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-line);
+  font-size: 13px;
+}
+.notice.error { background: var(--err-bg); color: var(--err-ink); border-color: var(--err-line); }
+
+.trans-progress {
+  position: fixed; top: 60px; left: 50%; transform: translateX(-50%); z-index: 80;
+  background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow);
+  border-radius: 10px; padding: 10px 16px; display: flex; align-items: center; gap: 12px;
+  font-size: 13px; min-width: 260px;
+}
+.trans-progress .bar { flex: 1; height: 6px; background: var(--bg-chip); border-radius: 3px; overflow: hidden; }
+.trans-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.trans-progress .cancel { border: 0; background: var(--bg-chip); color: var(--ink); border-radius: 6px; padding: 3px 8px; cursor: pointer; }

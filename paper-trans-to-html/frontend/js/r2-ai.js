@@ -165,20 +165,73 @@ window.R2Ai = function (env) {
      再叠一点过冲缩放和内容模糊淡入，看起来像液体从按钮处泼开、又被吸回去。
      只动绘制层：位置仍由 positionAiCard() 算，动画结束把 clip-path / transform 全部撤掉；
      收起要等动画跑完才真正切回小胶囊，否则面板会先"跳"没了再播放。 */
-  let aiSplashSink = null;   // 液体起点 = 收起时的回吸终点（视口坐标）
   let aiSplashAnim = null;   // 正在跑的动画；非空时忽略重复点击
   const aiMotionReduced = () =>
     !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
-  function aiSplashSetup(point) {
+  /* 动画期间给页码胶囊一段 `left` 过渡（见 CSS `html.ai-switching .pageind`）。
+     收起 / 展开要改 `--pager-shift`（组内让位），这个变量本身是瞬变的 —— 不补过渡的话
+     页码胶囊会在动画最后一帧“横跳”一下，看起来和胶囊闪现是同一类毛病。
+     只在动画期间挂这个 class，缩放 / 滚动时页码仍然是即时跟随。 */
+  let aiSwitchTimer = 0;
+  function aiSwitching(on) {
+    clearTimeout(aiSwitchTimer);
+    const html = document.documentElement;
+    if (on) { html.classList.add("ai-switching"); return; }
+    aiSwitchTimer = setTimeout(() => html.classList.remove("ai-switching"), 60);
+  }
+
+  /* 量出「收起来以后」小胶囊的矩形 —— 回吸动画的终点要落在这里。
+     做法：同一帧里临时套上收起态、跑一遍 positionAiCard()，量完立刻还原。
+     这些都发生在绘制之前，用户看不到中间态。 */
+  function aiChipMetrics() {
+    const section = $("aiEnd"), body = $("aiBody");
+    const inner = section && section.querySelector(".ai-in");
+    if (!section || !inner || !body) return null;
+    const prev = aiCollapsed;
+    aiCollapsed = true;
+    section.classList.add("ai-collapsed");
+    body.hidden = true;
+    positionAiCard();
+    const rect = inner.getBoundingClientRect();
+    const shift = document.documentElement.style.getPropertyValue("--pager-shift");
+    aiCollapsed = prev;
+    section.classList.remove("ai-collapsed");
+    body.hidden = false;
+    positionAiCard();          // 还原展开态（left / width / --pager-shift / 底部预留）
+    return rect.width > 0 && rect.height > 0 ? { rect, shift } : null;
+  }
+
+  /* 胶囊「长出来」：面板被吸到胶囊中心后，胶囊自己再轻微鼓起一下接住上一段动画。
+     后半段（applyAiCollapsed 换布局）在绘制前完成，这段就从它自己的尺寸开始。 */
+  function aiChipIn() {
+    const inner = $("aiEnd") && $("aiEnd").querySelector(".ai-in");
+    if (!inner || typeof inner.animate !== "function") return;
+    try {
+      inner.animate([
+        { transform: "scale(.92)", opacity: .55 },
+        { transform: "none", opacity: 1 }
+      ], { duration: 180, easing: "cubic-bezier(.2, .7, .3, 1)" });
+    } catch (e) { /* 老浏览器：少这段过渡也照常能用 */ }
+  }
+
+  function aiSplashSetup(point, allowOutside) {
     const inner = $("aiEnd") && $("aiEnd").querySelector(".ai-in");
     if (!inner || typeof inner.animate !== "function") return null;
     const r = inner.getBoundingClientRect();
     if (!r.width || !r.height) return null;
-    /* 圆心投到卡片内部（留 10px 余量），半径取到最远角落 + 16px，保证能完全露出 */
-    const ox = Math.min(Math.max(point.x - r.left, 10), r.width - 10);
-    const oy = Math.min(Math.max(point.y - r.top, 10), r.height - 10);
-    const radius = Math.hypot(Math.max(ox, r.width - ox), Math.max(oy, r.height - oy)) + 16;
+    let ox = point.x - r.left, oy = point.y - r.top;
+    /* 圆心的位置：
+       · 展开：圆心就是标题按钮（在卡片内），按内缩 10px 夹一下，别贴到圆角外；
+       · 收起：终点是**小胶囊的中心** —— 它在卡片下方（可能完全在盒外）。盒外的圆心
+         会把整块裁光，正好做成「面板被吸到下面、胶囊在那里长出来」，所以不夹。 */
+    if (!allowOutside) {
+      ox = Math.min(Math.max(ox, 10), r.width - 10);
+      oy = Math.min(Math.max(oy, 10), r.height - 10);
+    }
+    /* 半径取到「最远角落」+ 16px：圆心在盒外时距离更大，起点仍能完全露出 */
+    const radius = Math.hypot(Math.max(Math.abs(ox), Math.abs(r.width - ox)),
+                              Math.max(Math.abs(oy), Math.abs(r.height - oy))) + 16;
     return { inner, ox, oy, radius, at: ox + "px " + oy + "px" };
   }
 
@@ -204,6 +257,7 @@ window.R2Ai = function (env) {
       cleared = true;
       if (aiSplashAnim === anim) aiSplashAnim = null;
       card.classList.remove("ai-splashing");
+      aiSwitching(false);
       /* 必须 cancel：只摘 class 的话动画效果还挂在元素上，角落会被圆形遮罩一直切着 */
       try { anim.cancel(); } catch (e) { /* ignore */ }
     };
@@ -212,9 +266,12 @@ window.R2Ai = function (env) {
     setTimeout(clear, 900);            // 兜底：动画被暂停 / 事件没来也要把 clip-path 撤干净
   }
 
-  function aiSplashClose(point, done) {
-    const g = aiSplashSetup(point);
+  /* 收起：沿**小胶囊的中心**回吸（不是标题按钮）。`sinkR` 是最后一帧的圆半径 ——
+     取到胶囊半高左右，末端那点残留正好是胶囊的大小和位置，下一段（胶囊长出）接得上。 */
+  function aiSplashClose(point, done, sinkR) {
+    const g = aiSplashSetup(point, true);
     if (!g) { done(); return; }
+    const r1 = Math.max(10, sinkR || 12);
     const card = $("aiEnd");
     const radiusCss = getComputedStyle(g.inner).borderRadius || "12px";
     g.inner.getAnimations().forEach(a => a.cancel());
@@ -222,10 +279,10 @@ window.R2Ai = function (env) {
     const anim = g.inner.animate([
       { clipPath: "circle(" + g.radius.toFixed(1) + "px at " + g.at + ")",
         transform: "none", opacity: 1, borderRadius: radiusCss },
-      { clipPath: "circle(" + (g.radius * .48).toFixed(1) + "px at " + g.at + ")",
+      { clipPath: "circle(" + Math.max(r1, g.radius * .48).toFixed(1) + "px at " + g.at + ")",
         opacity: 1, offset: .42, borderRadius: "16px" },
-      { clipPath: "circle(10px at " + g.at + ")",
-        transform: "translateY(8px) scale(.985)", opacity: .5, borderRadius: "24px" }
+      { clipPath: "circle(" + r1.toFixed(1) + "px at " + g.at + ")",
+        transform: "none", opacity: 1, borderRadius: "20px" }
     ], { duration: 360, easing: "cubic-bezier(.45, 0, .7, .5)" });
     aiSplashAnim = anim;
     let finished = false;
@@ -234,6 +291,7 @@ window.R2Ai = function (env) {
       finished = true;
       if (aiSplashAnim === anim) aiSplashAnim = null;
       card.classList.remove("ai-splashing", "ai-splashing-out");
+      aiSwitching(false);
       try { anim.cancel(); } catch (e) { /* ignore */ }
       done();
     };
@@ -251,19 +309,166 @@ window.R2Ai = function (env) {
     const rect = $("aiToggle").getBoundingClientRect();
     const toggleCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     if (!collapsed) {
-      aiSplashSink = toggleCenter;                  // 从小胶囊的位置泼出去
+      aiSwitching(true);
       applyAiCollapsed(false, persist);             // 先摆好最终布局，再在这个盒子上做遮罩动画
       aiSplashOpen(toggleCenter);
       return;
     }
-    /* 收起：先按上一次展开时记下的胶囊中心回吸，动画跑完再真正切到收起态 */
-    const inner = $("aiEnd").querySelector(".ai-in");
-    const r = inner.getBoundingClientRect();
-    const sink = aiSplashSink || { x: r.left + 24, y: r.bottom - 16 };
-    aiSplashClose(sink, () => applyAiCollapsed(true, persist));
+    /* 收起：回吸终点 = **收起后小胶囊的中心**。
+       以前收向标题按钮：动画最后那一帧的 10px 小点留在卡片左上角，紧跟着出现的小胶囊
+       却在页面底部 —— 一帧之内“点没了 / 胶囊闪出来”，就是这次的末帧闪现。 */
+    const chip = aiChipMetrics();
+    const sink = chip
+      ? { x: chip.rect.left + chip.rect.width / 2, y: chip.rect.top + chip.rect.height / 2 }
+      : toggleCenter;
+    aiSwitching(true);
+    /* 页码胶囊同时往右让出小胶囊的位置（有过渡，不是横跳） */
+    if (chip && chip.shift)
+      document.documentElement.style.setProperty("--pager-shift", chip.shift);
+    aiSplashClose(sink,
+      () => { applyAiCollapsed(true, persist); aiChipIn(); },
+      chip ? Math.max(10, chip.rect.height / 2) : 12);
   }
+
+  /* ---------- 顶部拖拽条：手动调卡片高度（交互同 VSCode 侧栏 —— 往上拖变高） ----------
+     卡片的底边是固定的（贴着页码胶囊），所以拖动量直接换算成 `--ai-panel-h`
+     （对话 / 整理两块的高度，见 CSS）—— 拖多少就是高多少，不用改 JS 那套定位。
+     高度按 px 存 localStorage（全篇共用一份）；双击 / Home 复原成 CSS 默认值。 */
+  const aiHeightKey = "paperReader.aiPanelH";
+  let aiPanelH = 0;             // 用户拖出来的高度（px）；0 = 用 CSS 里的默认 clamp
+  const aiPanelUnit = () => (typeof env.unit === "function" ? env.unit() : null);
+  const aiPanelK = () => { const u = aiPanelUnit(); return u && u.k > 0 ? u.k : 1; };
+
+  /* 卡的固定开销（标题行 + 上下内边距）：高度上限得把它算进去，否则卡片会顶到视口外 */
+  function aiPanelLimits() {
+    const section = $("aiEnd"), body = $("aiBody");
+    const u = aiPanelUnit();
+    const vh = u && u.vh ? u.vh : window.innerHeight;
+    let overhead = 40;
+    const inner = section && section.querySelector(".ai-in");
+    if (inner && body) {
+      const K = aiPanelK();
+      const ih = inner.getBoundingClientRect().height / K;
+      const bh = body.getBoundingClientRect().height / K;
+      if (ih > 0 && bh > 0 && ih > bh) overhead = ih - bh;
+    }
+    /* 卡片底边在「视口底 + 52px（--chip-h + 22）」，上面再留 8px 余量 */
+    return { min: 140, max: Math.max(240, Math.round(vh - 52 - 8 - overhead)) };
+  }
+
+  function aiApplyPanelH(h, persist) {
+    const section = $("aiEnd");
+    if (!section || !h) return 0;
+    const lim = aiPanelLimits();
+    const val = Math.min(lim.max, Math.max(lim.min, Math.round(h)));
+    section.style.setProperty("--ai-panel-h", val + "px");
+    if (persist) {
+      aiPanelH = val;
+      try { localStorage.setItem(aiHeightKey, String(val)); } catch (e) { /* ignore */ }
+    }
+    return val;
+  }
+
+  function aiResetPanelH() {
+    aiPanelH = 0;
+    try { localStorage.removeItem(aiHeightKey); } catch (e) { /* ignore */ }
+    const section = $("aiEnd");
+    if (section) section.style.removeProperty("--ai-panel-h");
+    positionAiCard();
+    if (typeof toast === "function") toast("已恢复 AI 卡片的默认高度");
+  }
+
+  function aiGripSetup() {
+    const section = $("aiEnd");
+    const inner = section && section.querySelector(".ai-in");
+    if (!inner) return;
+    /* 先恢复上次拖出来的高度（只影响展开态，收起态是小胶囊） */
+    try {
+      const saved = parseFloat(localStorage.getItem(aiHeightKey) || "");
+      if (isFinite(saved) && saved > 0) { aiPanelH = saved; aiApplyPanelH(saved, false); }
+    } catch (e) { /* storage unavailable */ }
+    if (inner.querySelector(".ai-grip")) return;
+
+    const grip = document.createElement("div");
+    grip.className = "ai-grip";
+    grip.tabIndex = 0;
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "horizontal");
+    grip.setAttribute("aria-label", "拖动调整 AI 卡片高度（双击复原）");
+    grip.title = "拖动调整高度（双击复原）";
+    inner.insertBefore(grip, inner.firstChild);
+
+    /* 当前「两块面板」的总高（--ai-panel-h 的实际值）：并排 = 任一块高，
+       堆叠 = 两块 + 8px 间缝 —— 都是 #aiBody 的高度，直接量最省事 */
+    const bodyH = () => {
+      const b = $("aiBody");
+      return b ? b.getBoundingClientRect().height / aiPanelK() : 0;
+    };
+
+    let dragId = null, startY = 0, startH = 0, raf = 0, pending = 0, lastVal = 0;
+    const flush = () => {
+      raf = 0;
+      if (!pending) return;
+      lastVal = aiApplyPanelH(pending, false);
+      pending = 0;
+      positionAiCard();          // 底部预留（main 的 padding-bottom）跟着重算
+    };
+    const onMove = (e) => {
+      if (dragId === null || e.pointerId !== dragId) return;
+      /* 底边固定 → 鼠标往上（clientY 变小）就是变高 */
+      pending = startH + (startY - e.clientY) / aiPanelK();
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const onUp = (e) => {
+      if (dragId === null || (e && e.pointerId !== dragId)) return;
+      dragId = null;
+      try { grip.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      document.body.classList.remove("ai-dragging");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (pending) { lastVal = aiApplyPanelH(pending, false); pending = 0; }
+      /* 落盘用**实际生效**的值（rAF 里已经刷过的那次也要存，不能只看 pending ——
+         判 pending 会在“最后一帧已刷过”时什么都不存） */
+      if (lastVal) aiApplyPanelH(lastVal, true);
+      positionAiCard();
+    };
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || aiCollapsed) return;
+      e.preventDefault();                       // 别顺手选中标题文字
+      dragId = e.pointerId;
+      startY = e.clientY;
+      startH = bodyH() || 300;
+      document.body.classList.add("ai-dragging");
+      try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      /* 监听拾到 window 上：拖拽过程中卡片在长大、顶部拖拽条自己也在移动，
+         只挂在自己身上一旦 capture 掉了就会收不到 pointerup（状态卡在拖拽中） */
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+    grip.addEventListener("dblclick", (e) => { e.preventDefault(); aiResetPanelH(); });
+    /* 键盘也能调：↑ 变高 / ↓ 变矮（每次 24px），Home / Enter 复原 */
+    grip.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        aiApplyPanelH((bodyH() || 300) + (e.key === "ArrowUp" ? 24 : -24), true);
+        positionAiCard();
+      } else if (e.key === "Home" || e.key === "Enter") {
+        e.preventDefault();
+        aiResetPanelH();
+      }
+    });
+  }
+
+  aiGripSetup();
   setAiCollapsed(aiCollapsed, false);
-  window.addEventListener("resize", positionAiCard);
+  window.addEventListener("resize", () => {
+    /* 视口变矮后，拖出来的高度要按新上限收一下（但别改用户存下的那个值） */
+    if (aiPanelH) aiApplyPanelH(aiPanelH, false);
+    positionAiCard();
+  });
   /* 横向滚动（放大后页面卡片比视口宽）会让卡片中线相对视口移动：页码胶囊跟着
      --page-cx 自动走，小胶囊的 right 是 JS 算出来的 → 这里补一次重算，
      两枚胶囊才始终「作为一组并列」地贴着页面中线，不会拉开。 */

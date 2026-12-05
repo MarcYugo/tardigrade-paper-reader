@@ -227,10 +227,13 @@ def _restore_column_gaps(items: list[dict]) -> None:
 def _pdf_meta(pdf_path: Path) -> tuple[str, list[dict], int]:
     """PDF 标题 / 自带书签 / 页数（只读元数据，不参与版式渲染）。"""
     try:
-        import fitz
-    except ImportError:
-        return "", [], 0
-    doc = fitz.open(str(pdf_path))
+        import pymupdf
+    except ImportError:              # 兼容 PyMuPDF < 1.24（那时只有 fitz 这个名字）
+        try:
+            import fitz as pymupdf
+        except ImportError:
+            return "", [], 0
+    doc = pymupdf.open(str(pdf_path))
     try:
         title = str((doc.metadata or {}).get("title") or "").strip()
         toc: list[dict] = []
@@ -361,6 +364,18 @@ _LONG_WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _SINGLE_LETTER_RE = re.compile(r"^[A-Za-z]$")
 _DOLLAR_NUMERIC_RE = re.compile(r"^[\[(]?[\d\s.,\-\u2013]+[\])]?$")
 _DOLLAR_OPERATORS = "=()[]+-*/<>"
+# 编号式文献引用：`[12]` / `[10, 30, 33, 34]` / `[9, 24, 26, 33–35]`。
+# ⚠️ OCR（尤其在线 unlimited-ocr）常把方括号数字整段包进 `$…$` / `\(…\)`，但它
+#    **不是公式**：一旦按行内公式处理，这一截字符在正文里就没有普通文本的字符
+#    区间（前端 `[data-g]` span），`r2-refs.js` 的引用卡片标记无处可打 → 多篇文献
+#    引用点不出卡片（单条的 `[17]` 反而正常）。所以只摘定界符、保留为正文。
+_CITE_TOKEN_RE = re.compile(
+    r"^\[\s*\d{1,3}(?:\s*[,;，、\-\u2013\u2014]\s*\d{1,3})*\s*\]$")
+
+
+def _is_cite_token(inner: str) -> bool:
+    """内容是否是一条（可能多编号的）文献引用令牌。"""
+    return bool(_CITE_TOKEN_RE.match((inner or "").strip()))
 
 
 def _looks_inline_math(inner: str) -> bool:
@@ -381,6 +396,8 @@ def _looks_inline_math(inner: str) -> bool:
         return True
     if _SINGLE_LETTER_RE.match(core):
         return True
+    if _is_cite_token(core):
+        return False                     # `$[10, 30, 33, 34]$` 是文献引用，不是公式
     if _DOLLAR_NUMERIC_RE.match(core):
         return True
     if not _DOLLAR_ALLOWED_RE.match(core) or _LONG_WORD_RE.search(core):
@@ -410,6 +427,15 @@ def _record_math(out: list[str], ranges: list[dict], inner: str) -> None:
     ranges.append({"a": start, "b": start + len(core), "latex": core})
 
 
+def _record_plain(out: list[str], inner: str) -> None:
+    """把一段被 `$…$` / `\(…\)` 包住、但**不是公式**的内容（文献引用）当正文写回。
+
+    定界符照摘（界面上不能看见 `$` / `\(`），但不记数学区间 —— 前端就不会把它
+    换成 KaTeX，引用卡片标记（`r2-refs.js` 的 `.cite`）仍能按字符区间打上。
+    """
+    out.extend((inner or "").strip())
+
+
 def _text_with_math(raw: str) -> tuple[str, list[dict], list[dict]]:
     """块文本 →（text, runs, math 区间）。
 
@@ -425,7 +451,10 @@ def _text_with_math(raw: str) -> tuple[str, list[dict], list[dict]]:
             close = "\\)" if raw[i + 1] == "(" else "\\]"
             j = raw.find(close, i + 2)
             if j >= 0:
-                _record_math(out, ranges, raw[i + 2:j])
+                if raw[i + 1] == "(" and _is_cite_token(raw[i + 2:j]):
+                    _record_plain(out, raw[i + 2:j])     # 引用：只摘定界符
+                else:
+                    _record_math(out, ranges, raw[i + 2:j])
                 i = j + 2
                 continue
         elif ch == "$":
@@ -438,12 +467,17 @@ def _text_with_math(raw: str) -> tuple[str, list[dict], list[dict]]:
             else:
                 k = raw.find("$", i + 1)
                 inner = raw[i + 1:k] if k >= 0 else ""
-                if (k >= 0 and "\n" not in inner and _looks_inline_math(inner)):
-                    # 定界符内侧的空格允许存在（在线回包的惯用写法），
-                    # 区间只记核心字符（`_record_math` 会 strip）
-                    _record_math(out, ranges, inner)
-                    i = k + 1
-                    continue
+                if k >= 0 and "\n" not in inner:
+                    if _is_cite_token(inner):
+                        _record_plain(out, inner)        # 引用：只摘定界符
+                        i = k + 1
+                        continue
+                    if _looks_inline_math(inner):
+                        # 定界符内侧的空格允许存在（在线回包的惯用写法），
+                        # 区间只记核心字符（`_record_math` 会 strip）
+                        _record_math(out, ranges, inner)
+                        i = k + 1
+                        continue
         out.append(ch)
         i += 1
     text = "".join(out)

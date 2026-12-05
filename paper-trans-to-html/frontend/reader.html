@@ -4,7 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>阅读论文</title>
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/shared.css">
+  <link rel="stylesheet" href="css/feedback.css">
+  <link rel="stylesheet" href="css/reader-layout.css">
+  <link rel="stylesheet" href="css/reader-notes.css">
+  <link rel="stylesheet" href="css/reader-panels.css">
+  <link rel="stylesheet" href="css/account.css">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/references.css">
   <!-- 首屏先把主题套上：等 CSS/JS 加载完再切会闪一下白 -->
   <script>try{if(localStorage.getItem("paperReader.theme")==="dark")document.documentElement.classList.add("dark");}catch(e){}</script>
 </head>
@@ -24,7 +31,10 @@
         <label class="chk"><input type="checkbox" id="chkShowZh"> 显示译文</label>
         <label class="chk"><input type="checkbox" id="chkShowNotes" checked> 显示笔记</label>
         <button class="btn" id="btnPageTrans" title="翻译当前页全部英文段落">翻译本页</button>
-        <button class="btn" id="btnAllTrans" title="翻译全文(批量可取消)">翻译全文</button>
+        <!-- 原来这个位置是「翻译全文」（批量翻译很费 token，已经撤掉）；
+             现在换成文献核验：Agent 联网检索学术库，给每条参考文献配链接 / 信任程度 / 状态。 -->
+        <button class="btn" id="btnRefVerify"
+                title="用 Agent 联网检索学术库，核验参考文献：文献链接 + 信任程度 + 核验状态">📚 文献核验</button>
         <button class="btn ghost" id="btnFinished">标记读完</button>
         <!-- 缩放：**上排数值、下排滑轮条**（带 5% 刻度），范围 80% ~ 150%，每格 5%。
              三种用法：拖滑块 / 点轨道 / 鼠标停在上面滚轮（上滚放大、下滚缩小）。
@@ -163,6 +173,7 @@
   <script src="js/r2-notes.js"></script>
   <script src="js/r2-ai.js"></script>
   <script src="js/r2-refs.js"></script>
+  <script src="js/ref-verify.js"></script>
   <script src="js/items/item-unlimited.js"></script>
   <script src="js/items/item-surya.js"></script>
   <script src="js/items/item-local.js"></script>

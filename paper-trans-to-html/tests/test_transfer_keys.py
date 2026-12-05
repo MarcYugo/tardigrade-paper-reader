@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.auth import TRANSFER_PREFIX, AuthError, AuthStore, JsonAuthBackend
+from backend import keydigest
 
 
 class TransferKeyTest(unittest.TestCase):
@@ -42,6 +43,16 @@ class TransferKeyTest(unittest.TestCase):
         self.assertTrue(one["last_used_at"])
         # key 按账号隔离：别的账号看不到
         self.assertEqual(self.auth.list_transfer_keys("Bob"), [])
+
+    def test_stored_record_has_no_plaintext(self):
+        rec = self.auth.create_transfer_key("Alice", "obsidian")
+        stored = self.auth.list_transfer_keys("Alice")[0]
+        self.assertNotIn("key", stored)                     # 库里不再有明文
+        self.assertEqual(stored["key_hash"], keydigest.key_digest(rec["key"]))
+        self.assertTrue(stored["key_masked"])
+        # 与 agent_comm_service 共用的固定向量：两侧口径不一致会立刻失败
+        self.assertEqual(keydigest.key_digest("ptk_test_vector"),
+                         "ffcd2a169ea6b3431d9442d908b2091f042f1a23a2a8dd3d43b40b58bacc04ef")
 
     def test_invalid_and_delete(self):
         rec = self.auth.create_transfer_key("Alice")

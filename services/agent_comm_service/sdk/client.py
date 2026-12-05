@@ -2,15 +2,22 @@
 
 依赖仅 httpx。用法：
 
-    async with AgentCommClient("http://127.0.0.1:9500", "research-agent-v1", api_key="...") as c:
+    async with AgentCommClient("https://127.0.0.1:8090", "research-agent-v1",
+                               api_key="...", ca_file="certs/dev-ca.crt") as c:
         rid = (await c.submit(intent="paper.insight.validate", payload={"claim": "..."}))["request_id"]
         result = await c.wait(rid, timeout_s=180)
         final = next(i for i in result["items"] if i["type"] == "final")
+
+TLS：服务端启用 TLS 后 `base_url` 必须写 `https://`；自签名/私有 CA 用 `ca_file`
+（或 `verify=<CA 路径 / ssl.SSLContext>`）；确实要跳过校验才传 `verify=False`
+（只建议本机调试）。后量子部分是 TLS 1.3 的混合组协商，客户端无需任何额外参数，
+只要底层 OpenSSL / 系统根证书链支持即可。
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import ssl
 import time
 import uuid
 from typing import Any
@@ -48,13 +55,17 @@ class AgentCommClient:
         secret: str | None = None,
         timeout: float = 30.0,
         limits: httpx.Limits | None = None,
+        ca_file: str | None = None,
+        verify: bool | str | ssl.SSLContext = True,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.agent_id = agent_id
         self.api_key = api_key
         self.secret = secret
+        # 私有 CA / 自签名证书：ca_file 优先，其次沿用 verify（路径或 SSLContext）
+        tls_verify = ca_file or verify
         # httpx 0.28 不接受 limits=None，缺省时让它用自己的默认值
-        client_kwargs: dict[str, Any] = {"timeout": timeout}
+        client_kwargs: dict[str, Any] = {"timeout": timeout, "verify": tls_verify}
         if limits is not None:
             client_kwargs["limits"] = limits
         self._client = httpx.AsyncClient(**client_kwargs)

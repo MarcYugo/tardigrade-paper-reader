@@ -151,8 +151,14 @@ ACTION_BY_INTENT = {
 }
 REPLY_KINDS = ("ack", "progress", "final", "error", "cancelled")
 
-# 通信服务的默认端口：`run_service.py` 本地跑是 8090，docker compose 映射到宿主 9500
-DEFAULT_SERVICE_URLS = ("http://127.0.0.1:8090", "http://127.0.0.1:9500")
+# 通信服务的默认端口：`run_service.py` 本地跑是 8090，docker compose 映射到宿主 9500。
+# 通信服务默认会自己终止 TLS（`certs/` 有证书就启用），所以 https 也要探一遍。
+DEFAULT_SERVICE_URLS = (
+    "http://127.0.0.1:8090",
+    "http://127.0.0.1:9500",
+    "https://127.0.0.1:8090",
+    "https://127.0.0.1:9500",
+)
 
 ANSWER_SYSTEM = (
     "你是论文阅读助手，只能依据用户提供的资料（论文摘要、笔记、AI 整理）回答，"
@@ -211,6 +217,22 @@ def _float_env(name: str, default: float) -> float:
 
 def _str_env(name: str, default: str) -> str:
     return (env_value(name) or "").strip() or default
+
+
+def _tls_verify_env(name: str) -> bool | str:
+    """`AGENT_COMM_TLS_VERIFY`：`0/false` → 不校验；`1/true` → 校验证书链；
+    其它值当作**CA / 证书文件路径**（自签名证书就填 server.crt 的路径）。
+    不设 = 默认校验（https 地址才会用到）。
+    """
+    raw = (env_value(name) or "").strip()
+    if not raw:
+        return True
+    low = raw.lower()
+    if low in ("0", "false", "no", "off"):
+        return False
+    if low in ("1", "true", "yes", "on"):
+        return True
+    return raw
 
 
 def mask_url(url: str) -> str:
@@ -301,7 +323,8 @@ def verify_gateway_stamp(env: dict, secret: str,
 class CommConfig:
     """通信桥的连接与行为参数（全部可用环境变量覆盖）。"""
 
-    service_url: str = ""                 # AGENT_COMM_URL；空 = 依次探测 8090 / 9500
+    service_url: str = ""                 # AGENT_COMM_URL；空 = 依次探测 8090 / 9500（http + https）
+    tls_verify: bool | str = True         # AGENT_COMM_TLS_VERIFY：0 / CA 证书路径；仅在 https 用
     redis_url: str = "redis://127.0.0.1:6379/0"
     stream_in: str = "outside-in-stream"
     stream_out: str = "inside-out-stream"
@@ -332,6 +355,7 @@ class CommConfig:
         """读环境变量 / `.env`（缺省值同上面的字段注释）。"""
         return cls(
             service_url=_str_env("AGENT_COMM_URL", ""),
+            tls_verify=_tls_verify_env("AGENT_COMM_TLS_VERIFY"),
             redis_url=_str_env("AGENT_COMM_REDIS_URL", "redis://127.0.0.1:6379/0"),
             stream_in=_str_env("AGENT_COMM_STREAM_IN", "outside-in-stream"),
             stream_out=_str_env("AGENT_COMM_STREAM_OUT", "inside-out-stream"),
@@ -386,14 +410,30 @@ def connect(cfg: CommConfig):
         raise CommUnavailable(f"Redis 连接参数无效：{exc}") from exc
 
 
+#: 最近一次探测成功的通信服务地址（进程内缓存，见 `_probe_service`）
+_LAST_GOOD_SERVICE_URL: str | None = None
+
+
 def _probe_service(cfg: CommConfig) -> dict:
-    """通信服务 `/healthz`：按候选地址依次试，第一个应答的算数。"""
+    """通信服务 `/healthz`：按候选地址依次试，第一个应答的算数。
+
+    上次成功的地址会优先重试：通信服务开了 TLS 时，就不会每轮都先撞一次明文端口
+    （那会在服务端留下一行 “Invalid HTTP request received” 噪声）。
+    """
+    global _LAST_GOOD_SERVICE_URL
+
     entry: dict[str, Any] = {}
-    for url in cfg.service_candidates():
+    urls = ([_LAST_GOOD_SERVICE_URL] if _LAST_GOOD_SERVICE_URL else [])
+    urls += [u for u in cfg.service_candidates() if u != _LAST_GOOD_SERVICE_URL]
+    for url in urls:
         try:
-            resp = httpx.get(url.rstrip("/") + "/healthz", timeout=2.0)
+            resp = httpx.get(url.rstrip("/") + "/healthz", timeout=2.0,
+                             verify=cfg.tls_verify)
         except Exception as exc:
             entry = {"url": url, "ok": False, "error": str(exc)}
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc) or "certificate verify failed" in str(exc):
+                entry["hint"] = ("自签名证书：设 AGENT_COMM_TLS_VERIFY=<CA/证书路径>；"
+                                 "仅在受信内网调试才用 0")
             continue
         entry = {"url": url, "ok": resp.status_code == 200,
                  "status_code": resp.status_code}
@@ -401,6 +441,8 @@ def _probe_service(cfg: CommConfig) -> dict:
             entry["health"] = resp.json()
         except Exception:
             entry["body"] = (resp.text or "")[:300]
+        if entry["ok"]:
+            _LAST_GOOD_SERVICE_URL = url
         break
     return entry
 
@@ -1458,7 +1500,8 @@ class CommWorker:
         """这一轮能不能消费：返回等待原因，空串表示服务与 Redis 都在。"""
         if require_service and not state["service"].get("ok"):
             return (f"通信服务未响应（{state['service'].get('url')}："
-                    f"{state['service'].get('error') or '连接失败'}），暂停轮询")
+                    f"{state['service'].get('error') or '连接失败'}"
+                    f"{state['service'].get('hint') or ''}），暂停轮询")
         if not state["redis"].get("ok"):
             return f"Redis 不可用（{state['redis'].get('error')}），暂停轮询"
         return ""

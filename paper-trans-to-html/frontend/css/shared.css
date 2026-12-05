@@ -1,0 +1,284 @@
+:root {
+  --bg: #eef1f6;
+  --card: #ffffff;
+  --ink: #1f2430;
+  --mut: #6b7280;
+  --line: #e3e7ee;
+  --accent: #2f6fed;
+  --accent-soft: #e9f0fe;
+  /* AI 图标（四角星 sparkle）：mask + 渐变填充，颜色跟着主题变量走，比 emoji 干净 */
+  --ai-1: #2f6fed; --ai-2: #8b5cf6;
+  --ai-mark-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M9.5 4.4Q9.5 13 18.1 13Q9.5 13 9.5 21.6Q9.5 13 0.9 13Q9.5 13 9.5 4.4Z'/%3E%3Cpath fill='black' fill-opacity='.7' d='M19 1.6Q19 5 22.4 5Q19 5 19 8.4Q19 5 15.6 5Q19 5 19 1.6Z'/%3E%3C/svg%3E");
+  --green: #1d9e74;
+  --red: #e04b5c;
+  --shadow: 0 1px 2px rgba(20, 30, 60, .06), 0 8px 24px rgba(20, 30, 60, .08);
+  --radius: 12px;
+  /* ---- 语义色板：暗色主题只改这一批变量（`html.dark` 里） ---- */
+  --bg-soft: #f4f6fa;        /* 次级底：hover / 内嵌小块 / 弹窗页脚 */
+  --bg-chip: #eef1f6;        /* chip、进度槽、分段控件轨道 */
+  --bar-bg: rgba(255, 255, 255, .92);   /* 顶栏（半透明 + 毛玻璃） */
+  --field-bg: #ffffff;       /* 输入框/下拉框底色 */
+  --line-hover: #c9d4e4;     /* 边框 hover */
+  --line-strong: #b8c4d6;    /* 需要看得清轮廓的描边（比 --line-hover 再硬一档） */
+  --page-bg: #ffffff;        /* 论文页面底色 */
+  --page-num: #9aa4b2;
+  /* 译文卡（琥珀系） */
+  --ti-bg: #fdfbf4; --ti-line: #e9dfb8; --ti-bar: #e0b64a; --ti-ink: #4d3f0f;
+  /* 句子笔记卡（蓝系） */
+  --nt-bg: #ffffff; --nt-line: #c9d7f2; --nt-ink: #22324a;
+  --nt-sent: #6b7a90; --nt-link: #b9c9e6;
+  /* 提示条 */
+  --warn-bg: #fdf1e3; --warn-line: #f4dcb0; --warn-ink: #8a5b00;
+  --err-bg: #fdecee; --err-line: #f5c6cb; --err-ink: #a01b2c;
+  --ok-bg: #e3f6ef; --ok-line: #b8e6d5; --ok-ink: #14705a;
+  /* 状态标签 */
+  --tag-bg: #eef1f6; --tag-ink: #6b7280;
+  --tagread-bg: #e8f0fe; --tagread-ink: #2f6fed;
+  --tagdone-bg: #e3f6ef; --tagdone-ink: #1d9e74;
+  --taghl-bg: #fff4d6; --taghl-ink: #9a7300;
+  --tagnote-bg: #fdeef1; --tagnote-ink: #e04b5c;
+  --tagshare-bg: #ece9fd; --tagshare-ink: #5a48c9;
+  /* 顶栏实际高度：顶栏会换行撑高，由 common.js 的 syncTopbarHeight() 实测写入。
+     左目录 / 右笔记栏等 position: fixed 面板都用它当 top，别写死 54px（会钻到顶栏底下）。 */
+  --topbar-h: 54px;
+  /* 底部两枚胶囊（页码 #pageInd / 收起的 AI 小胶囊）的**统一高度**。
+     两枚必须同高、同底边，才在视觉上成一组；高度一律走这个变量，
+     不要再用内容撑开（line-height: normal 的行盒在不同浏览器/字体下差 1~3px），
+     也不要用 JS 量出来再写回（getBoundingClientRect 的坐标口径各浏览器不一致）。 */
+  --chip-h: 30px;
+  font-size: 15px;
+}
+
+/* ============================================================
+   暗夜模式（`html.dark`，由 common.js 的 applyTheme() 切换）
+   背景走枪灰，文字反白；正文颜色在 JS 里按“保留色相、反转明度”换算，
+   高亮改用荧光配色（见文件末尾的 .rn.hl 说明与 reader2.js 的 hlStyle()）。
+   ============================================================ */
+html.dark {
+  --bg: #22262d;             /* 枪灰 */
+  --card: #2b3038;
+  --ink: #edeff3;            /* 反转成近白 */
+  --mut: #98a2b1;
+  --line: #3a414c;
+  --accent: #6ea8ff;
+  --accent-soft: #2b3a53;
+  --ai-1: #7cb0ff; --ai-2: #b592ff;      /* 暗色下提亮，免得图标糊在枪灰底上 */
+  --green: #45c99b;
+  --red: #ff7d8c;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .38), 0 10px 28px rgba(0, 0, 0, .42);
+  --bg-soft: #313741;
+  --bg-chip: #363d48;
+  --bar-bg: rgba(34, 38, 45, .94);
+  --field-bg: #22262d;
+  --line-hover: #4a525e;
+  --line-strong: #5d6673;
+  --page-bg: #262b32;
+  --page-num: #7b8593;
+  --ti-bg: #322f28; --ti-line: #4b4436; --ti-bar: #d8a63a; --ti-ink: #e9dcb8;
+  --nt-bg: #2d333d; --nt-line: #3d4b63; --nt-ink: #e2e8f2;
+  --nt-sent: #97a1b0; --nt-link: #4a5c7d;
+  --warn-bg: #3a3323; --warn-line: #5b4c26; --warn-ink: #f0c86a;
+  --err-bg: #3b272c; --err-line: #5c3138; --err-ink: #ff9aa5;
+  --ok-bg: #1f3a33; --ok-line: #2c5a4b; --ok-ink: #6fd8b4;
+  --tag-bg: #363d48; --tag-ink: #98a2b1;
+  --tagread-bg: #2b3a53; --tagread-ink: #8fbaff;
+  --tagdone-bg: #1f3a33; --tagdone-ink: #6fd8b4;
+  --taghl-bg: #443a1c; --taghl-ink: #f5d072;
+  --tagnote-bg: #3b272c; --tagnote-ink: #ff9aa5;
+  --tagshare-bg: #322c50; --tagshare-ink: #b5a6ff;
+  color-scheme: dark;        /* 原生控件（滚动条 / 复选框 / 下拉三角）一起变暗 */
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  /* 页面比例：等版式算完由 layout.js 覆盖（clamp 到 0.78~1.2）。先给下限，
+     否则文档还没加载时按 1 铺的字号偏大，加载完才跳成小字号（AI 卡片最明显）。 */
+  --page-scale: .78;
+}
+a { color: var(--accent); text-decoration: none; }
+
+/* ---------- hidden 一律生效 ----------
+   浮动工具条/翻译进度框/删除笔记按钮等都靠 element.hidden 显隐，而它们自身的
+   display: flex|inline-flex 属于作者样式，会盖掉浏览器默认的 [hidden]{display:none}，
+   导致设了 hidden 也不消失(点关闭没反应)。这里显式声明，保证 hidden 永远压得住。 */
+[hidden] { display: none !important; }
+
+/* ---------- 顶栏 ---------- */
+.topbar {
+  position: sticky; top: 0; z-index: 40;
+  display: flex; align-items: center; gap: 10px 14px;
+  /* 阅读页按钮本就多，再加上右侧用户区，窄窗口必然换行：
+     用 min-height + flex-wrap 让顶栏撑高，别用固定高度导致内容溢出遮挡正文 */
+  flex-wrap: wrap; min-height: 54px; padding: 7px 18px;
+  background: var(--bar-bg);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line);
+}
+.brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.brand .logo { width: 26px; height: 26px; flex: none; display: block; border-radius: 6px; object-fit: contain; }
+/* ---------- 阅读页顶栏：固定两行（.topbar-2row） ----------
+   ① 论文列表 + 论文名（+ 分享角标）；② 操作/设置区（按钮组 + 用户区）。
+   以前全挤在一行：.top-actions 内容一多、又不收缩，标题（flex:1 min-width:0）
+   就会被压到只剩几十 px（显示成「atten…」）。拆成两行后标题独占一整行。 */
+.topbar-2row {
+  flex-direction: column; align-items: stretch; gap: 6px;
+  /* ⚠️ 必须关掉换行：column + wrap 时每条 flex line 的交叉尺寸取「内容宽度」
+     （= 一整行按钮的 max-content），align-items:stretch 就按这个撑，
+     两行都会撑到 1000px+ 把整页顶出横向滚动条。nowrap 时 line = 容器宽。 */
+  flex-wrap: nowrap;
+  /* 顶栏宽度**定死**：下限 = 设置栏排成一行的自然宽度（≈1146px 布局 px）。
+     它不随窗口宽度变，只随 <html> zoom 整体放大/缩小；窗口比它窄就和正文一样横滚。
+     （曾经让设置栏回行，顶栏高度会随宽度在 80~120px 之间跳 → 目录/笔记面板
+     的 top: var(--topbar-h)、AI 卡片与滚动锚点会跟着错位，所以改成不回行。） */
+  min-width: max-content;
+}
+/* 标题行不参与“定死宽度”的撑大：万一标题很长，也不会把整个顶栏拉宽 */
+.tb-titlebar { contain: inline-size; }
+.tb-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* 工具行：设置栏宽度 = 内容自然宽度（定死，不随窗口变） */
+.tb-toolbar > .top-actions { flex: none; min-width: 0; order: 0; }
+.doc-title {
+  font-size: 15px; font-weight: 600; margin: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
+}
+/* 有写权限时标题可点改（reader2.js::editDocTitle）：给点“可编辑”的暗示 */
+.doc-title.editable {
+  cursor: text; padding: 2px 7px; border-radius: 7px; outline: none;
+  border: 1px solid transparent; transition: background .15s, border-color .15s;
+}
+.doc-title.editable:hover { background: var(--bg-soft); border-color: var(--line); }
+.doc-title.editable:focus-visible { border-color: var(--accent); }
+.doc-title .doc-title-edit {
+  width: 100%; box-sizing: border-box; font: inherit; color: var(--ink);
+  background: var(--card); border: 1px solid var(--accent); border-radius: 6px;
+  padding: 1px 6px; outline: none;
+}
+.top-actions {
+  display: flex; align-items: center; gap: 8px;
+  /* 阅读页里它在工具的**第二行**（见 .topbar-2row / .tb-toolbar），和用户区同一行。
+     **永不回行**：宽度就是所有按钮排成一行的自然宽，整体随 <html> zoom 缩放。
+     回行会让顶栏在 80~120px 之间变高，目录/笔记面板（top: var(--topbar-h)）、
+     AI 卡片、滚动锚点都会跟着错位 —— 所以宁可让窗口横滚，也不折行。 */
+  flex-wrap: nowrap; min-width: 0;
+}
+.top-actions > * { flex: none; }
+/* 子项一律不收缩：不写 flex:none 的话，浏览器会把「显示译文」这类带文字的
+   .chk 压窄，里面的字折成两行，行高会从 33px 涨到 70px。 */
+/* 缩放：**上排数值、下排滑轮条**（80% ~ 150%，每格 5%，带刻度）。
+   整组一起走，不会被拆开。原生 range 的轨道 / 滑块要分别写 WebKit 与 Firefox 两套伪元素。
+   高度 ≈ 13(数值) + 18(滑杆) + 3(刻度) = 34px，比同排按钮（30px）略高一点点，
+   顶栏高由 common.js 的 ResizeObserver 实测写进 --topbar-h，面板会自动跟着下移。 */
+.zoom-group {
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0; width: 118px;
+}
+/* 数值（上排）：等宽数字，宽度由整组固定，滑动时不会左右跳 */
+.zoom-val {
+  font-size: 12px; line-height: 13px; color: var(--mut);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.zoom-range {
+  /* --zoom-fill：滑块左侧「已滑过」的比例，refreshZoomLabel() 每次更新时写入 */
+  --zoom-fill: 29%;
+  --zoom-thumb: 12px;              /* 滑块宽 —— 刻度条要按它左右各让出半个滑块 */
+  width: 118px; height: 18px; margin: 0; padding: 0;
+  appearance: none; -webkit-appearance: none;
+  background: transparent; cursor: pointer;
+}
+.zoom-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+/* 轨道：WebKit 没有「已滑过」伪元素，用渐变切一刀；Firefox 用 ::-moz-range-progress。
+   ⚠️ 填充的切分点必须落在**滑块中心线**上，不能直接用 --zoom-fill：
+   滑块行程两端各内缩半个滑块宽（6px），所以 fill=0% 时中心在 6px、fill=100% 时在 118-6px。
+   换算：6px + f × (118 - 12) ⇒ `calc(var(--zoom-thumb)/2 + var(--zoom-fill) * .8983)`，
+   其中 .8983 = 106 / 118（118px = .zoom-range 宽度，12px = --zoom-thumb）。
+   少了这一步，填充永远比滑块中心慢半格，看着像「进度条拖在按钮左边」。 */
+.zoom-range::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right,
+    var(--accent) calc(var(--zoom-thumb) / 2 + var(--zoom-fill) * .8983),
+    var(--line) 0);
+}
+.zoom-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
+.zoom-range::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+/* 滑块 = **一颗蓝色的迷你按钮**（12 × 16，圆角 5）：竖直的小扁块，压在轨道上比圆点更好点。
+   形态/圆角跟顶栏设置栏里的 `.btn` 一致，但底色必须是**主色蓝**（--accent，
+   日间 #2f6fed / 夜间 #6ea8ff），跟 `.btn.primary` 同色；
+   边框用 1px 白内描边画（不是 border），尺寸恒为 --zoom-thumb，
+   不用改 .zoom-ticks 的 106px 对位；Firefox 的 thumb 尺寸不含 border，用阴影更稳。 */
+.zoom-range::-webkit-slider-thumb {
+  appearance: none; -webkit-appearance: none;
+  width: var(--zoom-thumb); height: 16px; margin-top: -6px; border-radius: 5px;
+  background: var(--accent);
+  opacity: .85;                     /* 85% 不透明度 */
+  box-shadow: 0 1px 2px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.28);
+  transition: filter .15s, box-shadow .15s, opacity .15s;
+}
+.zoom-range::-moz-range-thumb {
+  width: var(--zoom-thumb); height: 16px; border: 0; border-radius: 5px;
+  background: var(--accent);
+  opacity: .85;                     /* 85% 不透明度 */
+  box-shadow: 0 1px 2px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.28);
+  transition: filter .15s, box-shadow .15s, opacity .15s;
+}
+/* 悬停 / 拖动：跟 `.btn.primary:hover` 一个意思——蓝底提亮一点，并回到不透明 */
+.zoom-range:hover::-webkit-slider-thumb,
+.zoom-range:active::-webkit-slider-thumb { filter: brightness(1.15); opacity: 1; }
+.zoom-range:hover::-moz-range-thumb,
+.zoom-range:active::-moz-range-thumb { filter: brightness(1.15); opacity: 1; }
+/* 刻度：15 根（80/85/…/150）。
+   滑块行程两端各内缩半个滑块宽（6px），所以刻度条比轨道窄 12px 并居中，刻度才对得上滑块中心。
+   ⚠️ 周期必须写**像素**（106px / 14 格 = 7.5714px）。若写成 `calc(100% / 14)`，一旦再配
+   background-size 平铺，百分号就变成「每块瓦片内部」的长度 → 每 0.5px 一根，糊成一条实线。
+   三层背景：① 最右那根（平铺会在右边缘被裁掉，单独钉在右边）
+             ② 100% 那一根用主色加重  ③ 其余 14 根 */
+.zoom-ticks {
+  width: 106px; height: 3px;
+  background-image:
+    linear-gradient(to right, var(--line-hover) 0 1px, transparent 1px),
+    linear-gradient(to right, var(--accent) 0 1px, transparent 1px),
+    repeating-linear-gradient(to right, var(--line-hover) 0 1px, transparent 1px 7.5714px);
+  background-repeat: no-repeat, no-repeat, repeat-x;
+  background-size: 1px 100%, 1px 100%, 100% 100%;
+  background-position: 100% 0, 28.6% 0, 0 0;
+}
+
+/* ---------- 按钮 ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  padding: 6px 12px; border-radius: 8px; font-size: 13px; cursor: pointer;
+  transition: .15s; white-space: nowrap;
+}
+.btn:hover { border-color: var(--line-hover); background: var(--bg-soft); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: #225ed0; }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--mut); }
+.btn.ghost:hover { background: rgba(0,0,0,.05); color: var(--ink); }
+.btn.danger { color: var(--red); }
+.btn.danger:hover { background: var(--err-bg); border-color: var(--err-line); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.icon-btn {
+  width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); background: var(--card); border-radius: 8px; cursor: pointer; font-size: 14px;
+}
+.icon-btn:hover { background: var(--bg-soft); }
+
+.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mut); cursor: pointer; }
+.chk input { accent-color: var(--accent); }
+
+/* toast */
+/* 底部提示抬到两枚胶囊（页码 #pageInd / AI 小胶囊）之上：
+   胶囊底距 14px、高 --chip-h（30px），顶部在 44px；这里再留 10px 间隙 */
+#toast {
+  position: fixed; left: 50%; bottom: calc(14px + var(--chip-h, 30px) + 10px);
+  transform: translateX(-50%) translateY(20px);
+  background: #26303f; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: .25s; z-index: 100; box-shadow: 0 10px 30px rgba(0,0,0,.3);
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+

@@ -4,3 +4,5 @@ __pycache__/
 .env
 stress.log
 reports/
+# 本地/开发证书：不要把私钥提交进仓库
+certs/

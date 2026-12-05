@@ -11,11 +11,12 @@ from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from ... import converter, pdf_refs as refs_mod
+from ... import converter, pdf_refs as refs_mod, ref_verify as ref_verify_mod
 from .. import parser_config, runtime
 from ..config import DATA_DIR
 from ..deps import doc_access, require_doc, require_user
 from ..views import doc_slice, doc_view
+from .settings import scholar_agent_config
 
 
 _IMG_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -149,13 +150,48 @@ def api_doc_refs(request: Request, doc_id: str):
     纯本地、零 LLM 成本（毫秒级），所以**不缓存、每次现算** —— 重解析后自然就是
     新数据；PDF 本身没有内部链接（绝大多数扫描件）时返回空映射，前端静默。
     数据结构见 `backend/pdf_refs/refs.py`。
+
+    另外把**已存的文献核验结果**并进 `entries[i].verify`（链接 / 信任程度 / 三态状态，
+    见 `backend/ref_verify.py`）：只读缓存、不联网，核验由下面的 POST 接口触发。
+    还有 `verify`（总计数与核验时间）供前端弹窗/角标用。
     """
     doc_access(request, doc_id)
     try:
         doc = runtime.store.read_doc(doc_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, "文档数据缺失") from exc
-    return refs_mod.build_refs(doc)
+    info = refs_mod.build_refs(doc)
+    return ref_verify_mod.attach_verify(info, runtime.store, doc_id)
+
+
+@router.post("/api/doc/{doc_id}/refs/verify")
+async def api_doc_refs_verify(request: Request, doc_id: str,
+                              payload: dict = Body(default=None)):
+    """用 Agent 的学术库检索工具链把**整张参考文献列表**核验一遍。
+
+    逐条给 Crossref / OpenAlex / Semantic Scholar / arXiv 检索，得到文献链接与
+    信任程度，并把结果**跟论文数据一样存进存储后端**（`store.set_refverify`）：
+    刷新页面、换浏览器、隔天再看都还在，重复核验只补查没结论的条目。
+
+    body / query：`only_pending=true`（「重新核验」按钮）只查**还没有结论**的条目，
+    已通过 / 已不通过的一律复用（连过期的“不通过”也不再重查）；
+    `refresh=true`（「强制重新联网核验」）则全部重查。
+    需要「可写」权限（会写入这篇论文的共享数据）；核验可能耗时几十秒。
+    """
+    doc_access(request, doc_id, "write")
+    user = require_user(request)
+    payload = payload or {}
+    try:
+        doc = runtime.store.read_doc(doc_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "文档数据缺失") from exc
+    result = await run_in_threadpool(
+        ref_verify_mod.verify_references, doc,
+        store=runtime.store, doc_id=doc_id,
+        cfg=scholar_agent_config(runtime.settings.scholar_merged(user["username"])),
+        refresh=bool(payload.get("refresh")),
+        only_pending=bool(payload.get("only_pending")))
+    return result
 
 
 @router.get("/api/doc/{doc_id}/img/{fname}")

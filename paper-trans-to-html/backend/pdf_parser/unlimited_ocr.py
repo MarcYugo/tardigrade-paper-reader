@@ -295,7 +295,7 @@ def ocr_pdf(pdf_path: str | Path, opts: dict | None = None, *,
     t0 = time.time()
 
     try:
-        import fitz  # PyMuPDF
+        import pymupdf
     except ImportError as exc:
         raise UnlimitedOcrUnavailable(f"缺少 PyMuPDF（用于页面渲染）：{exc}") from exc
 
@@ -305,7 +305,7 @@ def ocr_pdf(pdf_path: str | Path, opts: dict | None = None, *,
     item_count = 0
     type_counts: dict[str, int] = {}
 
-    doc = fitz.open(str(pdf_path))
+    doc = pymupdf.open(str(pdf_path))
     try:
         for pno in range(1, doc.page_count + 1):
             if picks is not None and pno not in picks:
@@ -375,12 +375,12 @@ def _crop_image(page, box, page_w: float, page_h: float, images_dir: Path,
 
     返回 `{"file", "bbox"(渲染图像素, 外扩后), "size"}`；裁剪失败/过小返回 None。
     """
-    import fitz  # 局部导入：仅本函数用到 Rect
+    import pymupdf  # 局部导入：仅本函数用到 Rect
     rect = _norm_rect(box, page_w, page_h)
     if rect is None:
         return None
     x0, y0, x1, y1 = rect
-    padded = fitz.Rect(x0 - pad_pt, y0 - pad_pt, x1 + pad_pt, y1 + pad_pt)
+    padded = pymupdf.Rect(x0 - pad_pt, y0 - pad_pt, x1 + pad_pt, y1 + pad_pt)
     padded = padded & page.rect
     if padded.is_empty or padded.width <= 0 or padded.height <= 0:
         return None

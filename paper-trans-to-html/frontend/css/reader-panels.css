@@ -1,0 +1,503 @@
+/* ---------- 左侧目录面板（PDF 书签 / LLM 提取） ---------- */
+/* 展开时给正文让出左侧空间：宽度 300px 要与 reader2.js 里的 TOC_W 一致 */
+body.toc-open .reader-main { padding-left: 300px; }
+.toc-panel {
+  /* top 跟着顶栏实际高度走：窄窗口顶栏会换行撑高，写死 54px 会让目录头被顶栏压住 */
+  position: fixed; top: var(--topbar-h); left: 0; bottom: 0; width: 300px; max-width: 86vw;
+  background: var(--card); border-right: 1px solid var(--line);
+  box-shadow: 10px 0 34px rgba(15, 25, 50, .18); z-index: 64;
+  transform: translateX(-105%); transition: transform .22s ease;
+  display: flex; flex-direction: column;
+}
+.toc-panel.open { transform: none; }
+.toc-list { flex: 1; overflow-y: auto; padding: 8px 10px 14px; }
+.toc-item {
+  display: flex; align-items: baseline; gap: 8px; width: 100%;
+  border: 0; background: none; text-align: left; cursor: pointer;
+  padding: 6px 8px; border-radius: 8px; color: var(--ink);
+  font-size: 13px; line-height: 1.55; font-family: inherit;
+}
+.toc-item:hover { background: var(--bg-soft); }
+.toc-item.cur { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.toc-item .tt { flex: 1; }
+.toc-item .tp { font-size: 11.5px; color: var(--mut); white-space: nowrap; }
+.toc-item.lv2 { padding-left: 20px; font-size: 12.5px; }
+.toc-item.lv3 { padding-left: 32px; font-size: 12px; color: var(--mut); }
+.toc-item.lv4 { padding-left: 44px; font-size: 12px; color: var(--mut); }
+.toc-foot {
+  border-top: 1px solid var(--line); padding: 10px 12px; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; color: var(--mut);
+}
+
+/* 目录侧栏里的独立一块：AI 辅助阅读。
+   用分隔线 + 浅底色与上面的目录列表分开，它是一个单独的区块，不是目录的一部分。 */
+.toc-ai {
+  flex: none; border-top: 1px solid var(--line); background: var(--bg-soft);
+  padding: 10px 12px 12px; max-height: 46%; overflow-y: auto;
+}
+.toc-ai-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin-bottom: 6px; }
+.toc-ai-head .cnt { margin-left: auto; color: var(--mut); font-size: 11.5px; }
+.toc-ai-list { display: flex; flex-direction: column; gap: 1px; margin-bottom: 8px; }
+.toc-ai-item {
+  border: 0; background: none; text-align: left; cursor: pointer; font-family: inherit;
+  font-size: 12.5px; color: var(--ink); padding: 4px 6px; border-radius: 7px; line-height: 1.5;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.toc-ai-item:hover { background: var(--accent-soft); color: var(--accent); }
+.toc-ai-empty { font-size: 12px; color: var(--mut); line-height: 1.75; padding: 1px 0 8px; }
+.toc-ai-go {
+  width: 100%; border: 1px solid var(--line-hover); background: var(--card); border-radius: 8px;
+  padding: 6px 10px; font-size: 12.5px; cursor: pointer; color: var(--accent); font-family: inherit;
+}
+.toc-ai-go:hover { background: var(--accent-soft); }
+.toc-foot button {
+  border: 1px solid var(--line); background: var(--card); border-radius: 8px;
+  padding: 4px 10px; font-size: 12px; cursor: pointer; color: var(--ink);
+}
+.toc-foot button:hover { border-color: var(--accent); color: var(--accent); }
+.toc-empty { text-align: center; color: var(--mut); padding: 28px 12px; font-size: 13px; line-height: 2; }
+.toc-empty .big { font-size: 26px; }
+
+/* ---------- 右侧句子笔记面板 ---------- */
+/* 有句子笔记时给页面右侧预留批注栏（宽度由 JS 按窗口宽度写入 --note-reserve）。
+   注意要写在下面 body.side-open 规则之前：抽屉展开时以抽屉的 384px 为准。 */
+body.notes-side .reader-main { padding-right: var(--note-reserve, 330px); }
+body.side-open .reader-main { padding-right: 384px; }
+.side-panel {
+  position: fixed; top: var(--topbar-h); right: 0; bottom: 0; width: 384px; max-width: 94vw;
+  background: var(--card); border-left: 1px solid var(--line);
+  box-shadow: -10px 0 34px rgba(15, 25, 50, .18); z-index: 64;
+  transform: translateX(105%); transition: transform .22s ease;
+  display: flex; flex-direction: column;
+}
+.side-panel.open { transform: none; }
+.sp-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.sp-head b { flex: 1; font-size: 15px; }
+.sp-head .cnt { font-size: 12px; color: var(--mut); }
+.sp-head .btn { flex: none; padding: 6px 9px; font-size: 12px; white-space: nowrap; }
+.sp-close { border: 0; background: none; font-size: 20px; line-height: 1; cursor: pointer; color: var(--mut); }
+.sp-list { flex: 1; overflow-y: auto; padding: 12px 16px; }
+.free-note-editor { display: grid; gap: 8px; padding: 12px; margin-bottom: 12px; border: 1px solid var(--accent); border-radius: 10px; background: var(--card); }
+.free-note-editor input, .free-note-editor textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 7px; padding: 8px; background: var(--bg); color: var(--ink); font: inherit; }
+.free-note-editor textarea { min-height: 110px; resize: vertical; }
+.free-note-editor .row { display: flex; justify-content: flex-end; gap: 8px; }
+.free-note-card { scroll-margin: 48px; }
+.free-note-title { display: block; margin-bottom: 6px; font-size: 14px; }
+.note-card { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: var(--card); }
+.note-card.cur { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.note-card .sent-src {
+  font-size: 12px; color: var(--mut); background: var(--bg-chip); border-radius: 6px;
+  padding: 4px 7px; margin-bottom: 6px; line-height: 1.5; max-height: 3.2em; overflow: hidden;
+}
+.note-card .body { font-size: 13px; line-height: 1.6; white-space: pre-wrap; color: var(--ink); }
+.note-card .row { display: flex; justify-content: flex-end; gap: 12px; margin-top: 8px; }
+.note-card .row button { border: 0; background: none; cursor: pointer; font-size: 12px; color: var(--accent); }
+.note-card .row button.del { color: var(--red); }
+.note-card .nwho {
+  display: inline-block; margin-bottom: 6px;
+  font-size: 11px; font-weight: 600; line-height: 1.7;
+  color: var(--mut); background: var(--bg-chip);
+  border: 1px solid var(--line); border-radius: 999px; padding: 0 8px;
+}
+.note-card .nwho.me { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.sp-empty { text-align: center; color: var(--mut); padding: 36px 10px; font-size: 13px; line-height: 2; }
+.sp-empty .big { font-size: 30px; }
+
+@media (max-width: 720px) {
+  .top-actions { gap: 4px; }
+  body.side-open .reader-main { padding-right: 0; }
+  body.notes-side .reader-main { padding-right: 0; }   /* 极窄屏强制回到句子下方内嵌 */
+  body.toc-open .reader-main { padding-left: 0; }      /* 窄屏目录改成悬浮盖住 */
+  .side-panel { width: 92vw; }
+  .toc-panel { width: 86vw; }
+}
+
+/* ---------- 随阅读视口悬浮的 AI 辅助阅读（左：对话；右：笔记整理） ---------- */
+.ai-end {
+  position: fixed; right: 16px; bottom: 68px; z-index: 58;
+  width: min(940px, calc(100vw - 32px)); max-height: calc(100vh - 88px);
+  padding: 0; font-size: calc(13px * var(--page-scale, 1));
+  /* 两栏间距、卡片顶部留白、到页码按钮的空当收紧后，省下的空间都加到面板高度上 */
+  --ai-panel-h: clamp(260px, 47vh, 470px);
+  pointer-events: none;
+}
+.ai-in {
+  /* 顶部留白：既收紧标题行与上边界的距离，又给顶部拖拽条留出一条不压住按钮的带子 */
+  position: relative;
+  width: 100%; max-height: inherit; margin: 0 0 0 auto; padding: 8px 12px 8px;
+  display: flex; flex-direction: column; overflow: hidden; pointer-events: auto;
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+}
+/* 顶部拖拽条（手动调卡片高度，交互同 VSCode 侧栏 —— 往上拖变高）：
+   不占布局高度（absolute 在顶部留白里），静息只是一条很淡的小横杠，
+   悬停 / 聚焦 / 拖动时变亮。收起态是小胶囊，直接隐藏。 */
+.ai-grip {
+  position: absolute; top: 0; left: 0; right: 0; height: 8px; z-index: 3;
+  display: flex; align-items: center; justify-content: center;
+  cursor: ns-resize; touch-action: none;
+}
+.ai-grip::before {
+  content: ""; width: 40px; height: 3px; border-radius: 2px;
+  background: var(--line-strong); opacity: 0; transition: opacity .15s, background .15s;
+}
+.ai-in:hover .ai-grip::before,
+.ai-grip:focus-visible::before { opacity: .9; }
+.ai-grip:focus-visible { outline: none; }
+.ai-grip:focus-visible::before { background: var(--accent); height: 4px; }
+body.ai-dragging .ai-grip::before { opacity: 1; background: var(--accent); height: 4px; }
+/* 拖动中：光标保持上下箭头，且别把文字拖成选中态 */
+body.ai-dragging,
+body.ai-dragging * { cursor: ns-resize !important; user-select: none !important; }
+.ai-end.ai-collapsed .ai-grip { display: none; }
+/* 展开态底边：贴在页码胶囊上方 8px（= 胶囊高 + 距底 14px + 8px），全由 CSS 算。
+   以前由 positionAiCard() 写 `vh - pagerRect.top + 8`，同样依赖 rect/zoom 的坐标口径。 */
+.ai-end:not(.ai-collapsed) { bottom: calc(var(--chip-h) + 22px); }
+body.toc-open .ai-end { left: 316px; right: 16px; width: auto; }
+body.side-open .ai-end { left: 16px; right: 346px; width: auto; }
+body.toc-open.side-open .ai-end { left: 316px; right: 346px; }
+body.toc-open .ai-end.ai-collapsed,
+body.side-open .ai-end.ai-collapsed,
+body.toc-open.side-open .ai-end.ai-collapsed {
+  width: min(390px, calc(100vw - 24px));
+}
+
+/* 标题行固定单行：标题 + 状态文字 + 右侧按钮，空间不够时先截状态文字，
+   再极窄时截标题，按钮始终完整可见（不再让按钮掉到第二行） */
+.ai-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin: 0 2px 8px; }
+/* 「AI 辅助阅读」标题：文字 + 小图标用 inline-flex 对齐，两端（文末面板 / 目录侧栏）一致 */
+.ai-head b, .toc-ai-head b { display: inline-flex; align-items: center; gap: 6px; }
+.ai-collapse {
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 2px; min-width: 0;
+  border: 0; background: transparent; color: var(--ink); font: inherit;
+  font-size: 1.16em; font-weight: 700; cursor: pointer;
+}
+.ai-collapse > span:not(.ai-collapse-icon) {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.ai-collapse:hover { color: var(--accent); }
+.ai-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.ai-collapse-icon {
+  width: 8px; height: 8px; margin-left: 2px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(45deg) translateY(-2px); transition: transform .18s ease;
+}
+/* 收起时箭头朝上：提示卡片会向上展开（与展开态的向下箭头正好相差 180°） */
+.ai-collapse[aria-expanded="false"] .ai-collapse-icon {
+  transform: rotate(-135deg) translateY(-2px);
+}
+.ai-head .grow { flex: 1; }
+/* 「整理于 … · 共 N 条笔记 …」按需截断：宽度不够时它先收缩出省略号，
+   保证标题和右侧按钮始终留在同一行，不会把按钮挤到第二行 */
+.ai-sub {
+  font-size: .95em; color: var(--mut); min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 卡片里的按钮不写死 13px：用 em 跟随 .ai-end 的 --page-scale，和笔记正文同样大小，
+   缩放页面时按钮文字与内边距一起放大/缩小 */
+.ai-head .btn { padding: .385em .77em; font-size: 1em; flex: none; }
+/* 标题行两个次要按钮：`.btn.ghost` 的边框是透明色，在卡片底色上完全看不出轮廓，
+   这里换成比卡片底色明显更亮的描边（hover 再提亮一档），保证按钮边界清晰 */
+.ai-head .btn.ghost { border-color: var(--line-strong); }
+.ai-head .btn.ghost:hover { border-color: var(--mut); background: var(--bg-soft); color: var(--ink); }
+.ai-body[hidden] { display: none !important; }
+.ai-end.ai-collapsed #aiRegen,
+.ai-end.ai-collapsed #aiClear { display: none; }
+/* 底边与页码胶囊用**同一条 CSS 基准**（视口底 + 14px），不要再由 JS 按
+   rect 反推 bottom：那套换算依赖「rect 是布局坐标、zoom 能从计算值读回」，
+   只对 Chrome 成立，Firefox / Safari 上有缩放时底边会算歪。 */
+.ai-end.ai-collapsed { bottom: 14px; }
+/* 收起时只剩一行标题（+ 右侧按钮），卡片宽度按内容收缩，不再撑满整页；
+   高度与页码卡片（#pageInd）同源，都取 --chip-h，不再依赖 JS 实测快照 */
+.ai-end.ai-collapsed .ai-in {
+  width: fit-content; max-width: 100%; padding: 0 12px;
+  height: var(--chip-h); justify-content: center;
+}
+.ai-end.ai-collapsed .ai-head { margin-bottom: 0; flex-wrap: nowrap; }
+.ai-end.ai-collapsed .ai-head .grow { display: none; }
+.ai-end.ai-collapsed .ai-sub { display: none; }
+
+/* ---------- 展开 / 收起的「液体泼出」动效 ----------
+   JS 用 WAAPI 在 .ai-in 上做 clip-path 圆形遮罩：展开时从标题按钮处向外扩散，
+   收起时回吸到**收起后小胶囊的中心**（不是标题按钮 —— 末帧要和小胶囊重合，
+   否则最后会“点没了、胶囊闪出来”）。
+   这里补两件事：
+   ① clip-path 会把 box-shadow 一起裁掉，动画期间换成 drop-shadow 让阴影跟着液体形状走；
+   ② 内容跟着淡入 / 淡出（轻微位移 + 模糊），扩散感更连贯。 */
+.ai-end.ai-splashing .ai-in {
+  box-shadow: none;
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, .3));
+  will-change: clip-path, transform;
+}
+.ai-end.ai-splashing:not(.ai-splashing-out) .ai-body {
+  animation: aiSplashBodyIn .5s cubic-bezier(.2, .66, .26, 1) both;
+}
+.ai-end.ai-splashing-out .ai-body { animation: aiSplashBodyOut .36s ease-in both; }
+/* 收起时面板已经缩成一个点，别让看不见的区域还能点到 */
+.ai-end.ai-splashing-out .ai-in { pointer-events: none; }
+@keyframes aiSplashBodyIn {
+  from { opacity: 0; transform: translateY(8px); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes aiSplashBodyOut {
+  from { opacity: 1; transform: none; filter: none; }
+  to { opacity: .3; transform: translateY(6px); filter: blur(4px); }
+}
+
+@media (max-width: 720px) {
+  .ai-end {
+    left: 12px; right: 12px; bottom: 64px; width: auto;
+    max-height: calc(100vh - 80px); --ai-panel-h: clamp(150px, 24vh, 230px);
+  }
+  body.toc-open .ai-end,
+  body.side-open .ai-end,
+  body.toc-open.side-open .ai-end { left: 12px; right: 12px; }
+  /* 收起态底边跟页码胶囊一样是「视口底 + 14px」，别在这里又改回 52px（会与页码错开） */
+  .ai-end.ai-collapsed { bottom: 14px; }
+  body.toc-open .ai-end.ai-collapsed,
+  body.side-open .ai-end.ai-collapsed,
+  body.toc-open.side-open .ai-end.ai-collapsed { bottom: 14px; }
+}
+@media (min-width: 721px) and (max-width: 980px) {
+  body.toc-open .ai-end,
+  body.side-open .ai-end,
+  body.toc-open.side-open .ai-end { left: 16px; right: 16px; width: auto; }
+}
+
+/* AI 图标：SVG 只当遮罩，填色用渐变 —— 换主题只需改 --ai-1 / --ai-2 */
+.ai-mark {
+  display: inline-block; flex: none; width: 1.05em; height: 1.05em;
+  background: linear-gradient(135deg, var(--ai-1), var(--ai-2));
+  -webkit-mask: var(--ai-mark-svg) center / contain no-repeat;
+  mask: var(--ai-mark-svg) center / contain no-repeat;
+}
+html.dark .ai-mark { filter: drop-shadow(0 0 5px rgba(150, 180, 255, .4)); }
+
+/* 左边对话、右边整理：用 flex-wrap 而不是固定两栏 ——
+   空间不够时“整理”会自己换到下一行；
+   更窄时由 JS 加 .ai-stacked 彻底改成上下结构，此时两块**等宽**（都占满整行）。
+   两块高度都锁定为 --ai-panel-h：内容多了在框内滚动，不跟着内容长高。
+
+   左右结构时宽度**恒为 2 : 3**（对话 : 整理）：
+   flex-basis 也按 2 : 3 写（240 / 360），grow 同样 2 / 3、shrink 按 basis 比例收缩，
+   所以每一档可用宽度下比例都不变 —— 不要给它们加 max-width，否则会打断比例。
+   换行阈值 = flex-basis 之和（240 + 360 + 8 间距 ≈ 608px）。
+   卡片宽度取窗口宽度的 95%，内容区约 1000px，
+   刚好越过阈值，所以正常情况下就是左右两栏；窗口很小、内容区不足 608px
+   时才由 JS 加 .ai-stacked 换成上下堆叠。 */
+.ai-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.ai-body:not([hidden]) { min-height: 0; overflow-y: auto; }
+.ai-chat { flex: 2 1 240px; min-width: 200px; height: var(--ai-panel-h); }
+.ai-sum { flex: 3 1 360px; min-width: 260px; height: var(--ai-panel-h); }
+.ai-body.ai-stacked { flex-direction: column; align-items: stretch; }
+/* 堆叠时两块各占一半，**总高仍然等于 --ai-panel-h** —— 顶部拖拽条改的就是这一个
+   变量，两种布局下拖出来的手感一致（以前写死 clamp(150px,26vh,260px)，拖了没反应） */
+.ai-body.ai-stacked .ai-chat,
+.ai-body.ai-stacked .ai-sum {
+  flex: none; width: 100%; max-width: none; min-width: 0;
+  height: max(120px, calc((var(--ai-panel-h) - 8px) / 2));
+}
+
+/* 左：对话 */
+.ai-chat {
+  display: flex; flex-direction: column; background: var(--card);
+  border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+}
+.ai-msgs {
+  flex: 1; min-height: 0; overflow-y: auto;      /* 高度由 .ai-chat 固定，消息多了自己滚 */
+  /* position: relative **不能省**：KaTeX 的 .katex-mathml 是绝对定位，框里如果没有
+     定位祖先，它会“逃出”这个滚动框、按未裁剪的位置去撑高整个文档 —— 表现为
+     「AI 面板下方凭空多出几千 px 空白，页面能一直空滚」。加了定位它就老实关在框内。 */
+  position: relative;
+  padding: 12px; display: flex; flex-direction: column; gap: 12px;
+}
+.ai-msg { font-size: 1.04em; line-height: 1.75; }
+.ai-msg .who { font-size: .88em; color: var(--mut); margin-bottom: 3px; }
+.ai-msg .txt { white-space: pre-wrap; word-break: break-word; }
+.ai-msg.me .txt {
+  background: var(--accent-soft); border-radius: 10px; padding: 8px 10px;
+}
+.ai-msg.ai .txt { border-left: 3px solid var(--accent); padding-left: 10px; }
+/* 工作状态气泡：灰一点 + 轻微呼吸，和真正的回复区分开 */
+.ai-msg.pending .txt {
+  color: var(--mut); border-left-color: var(--line);
+  animation: aiPulse 1.2s ease-in-out infinite;
+}
+@keyframes aiPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+/* 流式回复：文字后面的光标一直在闪，提示“还在写” */
+.ai-msg.streaming .txt::after {
+  content: "▍"; color: var(--accent); margin-left: 1px;
+  animation: aiBlink .9s steps(2, start) infinite;
+}
+@keyframes aiBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+.blk.related-flash {
+  z-index: 20;
+  outline: 2px solid var(--accent);
+  border-radius: 3px;
+  animation: relatedTextFlash 1.8s ease-out;
+}
+@keyframes relatedTextFlash {
+  0%, 35% {
+    background-color: var(--accent-soft);
+    box-shadow: 0 0 0 5px var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.ai-nav-confirm {
+  border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 9px; padding: 10px 12px; background: var(--bg-soft);
+}
+.ai-nav-confirm .actions { display: flex; gap: 8px; margin-top: 8px; }
+.ai-nav-confirm .btn { padding: 4px 10px; font-size: .92em; }
+.ai-send {
+  display: flex; gap: 8px; align-items: flex-end; padding: 10px;
+  border-top: 1px solid var(--line); background: var(--bg-soft);
+}
+.ai-send textarea {
+  flex: 1; resize: vertical; min-height: 44px; max-height: 160px; padding: 8px 10px;
+  font-family: inherit; font-size: 1.04em; color: var(--ink); line-height: 1.6;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--field-bg); outline: none;
+}
+.ai-send textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ai-send .btn { font-size: 1em; padding: .46em .92em; }   /* 同 .ai-head：跟随卡片字号缩放 */
+.ai-empty-chat {
+  height: 100%; display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  color: var(--mut); font-size: .96em; line-height: 1.9; text-align: center; padding: 18px 6px;
+}
+
+/* 右：笔记整理（吃满剩余宽度；空间不够时整体换行到下一行）
+   整块**都能直接改**：点「编辑」→ 变输入框 → Ctrl+Enter 保存 / Esc 取消
+   （跟笔记卡一套交互），改完立刻整份存服务端。 */
+.ai-sum {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px 18px; overflow-y: auto;          /* 高度固定，整理内容多了自己滚 */
+  position: relative;                            /* 同 .ai-msgs：拦住 KaTeX 绝对定位元素外溢、撑高页面 */
+}
+.ai-over { font-size: 1.06em; line-height: 1.85; margin: 0 0 4px; }
+.ai-sec-head { display: flex; align-items: center; gap: 8px; margin: 16px 0 6px; }
+.ai-sec-head .ai-sec-title { margin: 0; }
+.ai-sec-title { font-size: 1em; font-weight: 600; color: var(--accent); margin: 16px 0 6px; }
+.ai-theme {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  margin-bottom: 8px; background: var(--bg-soft);
+}
+.ai-theme-head { display: flex; align-items: baseline; gap: 8px; }
+.ai-theme-title { flex: 1; min-width: 0; }
+.ai-theme h4 { margin: 0 0 6px; font-size: 1.04em; }
+.ai-theme .ai-text h4 { margin: 0; }
+.ai-none { font-size: .96em; color: var(--mut); }
+
+/* 列表：圆点在 ::before、文字旁边挂「编辑 / 删除」，两者都是 flex 项。
+   注意只能用**子选择器**：条目正文里渲染出来的 Markdown 列表（ul.md-ul > li）
+   也是 .ai-list 的后代，用后代选择器会把它变成 flex 行，每段文字被挤成竖排。 */
+.ai-list { margin: 0; padding-left: 0; list-style: none; }
+.ai-list > li { display: flex; align-items: flex-start; gap: 6px; font-size: 1em; line-height: 1.8; }
+.ai-list > li::before { content: "•"; color: var(--mut); flex: none; }
+.ai-list > li.ai-list-add::before { content: none; }
+
+/* 一段可编辑文字：平时“文字 + 小工具”一行，编辑时换成输入框 + 按钮 */
+.ai-text { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.ai-text > .ai-edit { flex: 1 1 100%; }
+.ai-text > .ai-edit-row { flex: 1 0 100%; }
+.ai-txt { flex: 1; min-width: 0; word-break: break-word; }
+.ai-tools { display: flex; gap: 8px; flex: none; }
+.ai-tools button {
+  border: 0; background: none; padding: 0; cursor: pointer; white-space: nowrap;
+  font-size: .92em; color: var(--mut);
+}
+.ai-tools button:hover { color: var(--accent); text-decoration: underline; }
+.ai-tools button.del:hover { color: var(--red); }
+
+.ai-edit {
+  width: 100%; box-sizing: border-box; resize: vertical; min-height: 2.6em;
+  padding: 6px 8px; font: inherit; font-size: 1.04em; line-height: 1.7; color: var(--ink);
+  border: 1px solid var(--accent); border-radius: 9px; background: var(--field-bg); outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ai-edit-row { display: flex; gap: 8px; margin-top: 6px; }
+.ai-edit-row .btn { padding: 4px 12px; font-size: 13px; }
+.ai-add {
+  border: 1px dashed var(--line); background: none; border-radius: 8px;
+  padding: 3px 9px; font-size: .94em; color: var(--mut); cursor: pointer;
+}
+.ai-add:hover { color: var(--accent); border-color: var(--accent); }
+.ai-tip {
+  font-size: .92em; color: var(--mut); line-height: 1.7;
+  margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--line);
+}
+.ai-meta { font-size: .95em; color: var(--mut); margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.ai-stale {
+  font-size: .96em; color: var(--warn-ink); background: var(--warn-bg); border: 1px solid var(--warn-line);
+  border-radius: 8px; padding: 7px 10px; margin-bottom: 12px; line-height: 1.7;
+}
+.ai-empty {
+  height: 100%; display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  text-align: center; color: var(--mut); font-size: 1em; padding: 28px 12px; line-height: 1.9;
+}
+.ai-empty .big { font-size: 30px; margin-bottom: 8px; }
+.ai-empty .btn { margin-top: 12px; }
+.ai-busy {
+  height: 100%; display: flex; align-items: center; justify-content: center;
+  gap: 8px; color: var(--mut); font-size: 1em; padding: 26px 0;
+}
+
+/* ---------- AI 文字里的 Markdown（r2-md.js 渲染，容器挂 .md） ----------
+   用在：对话气泡（AI 侧）与整理条目的自由文本。换行不再靠 pre-wrap
+   （由 <br> / 块元素表达），标题 / 列表 / 代码 / 引用 / 表格给一套紧凑样式；
+   颜色全走语义变量，暗色主题自动跟着变。 */
+.md { white-space: normal; }
+.ai-msg .txt.md { white-space: normal; }     /* 盖掉 .ai-msg .txt 的 pre-wrap（特异性要够高） */
+.md > *:first-child { margin-top: 0; }
+.md > *:last-child { margin-bottom: 0; }
+.md p { margin: 0 0 .55em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 {
+  margin: .75em 0 .35em; line-height: 1.45; font-weight: 650;
+}
+.md h1 { font-size: 1.28em; }
+.md h2 { font-size: 1.18em; }
+.md h3 { font-size: 1.1em; }
+.md h4, .md h5, .md h6 { font-size: 1.02em; }
+.md ul, .md ol { margin: .35em 0 .65em; padding-left: 1.45em; }
+.md li { margin: .12em 0; }
+.md li > ul, .md li > ol { margin: .1em 0 .15em; }
+.md code {
+  font-family: ui-monospace, Menlo, Consolas, "Courier New", monospace;
+  font-size: .92em; padding: 0 4px; border: 1px solid var(--line);
+  border-radius: 5px; background: var(--bg-chip);
+}
+.md pre.md-pre {
+  margin: .5em 0; padding: 8px 10px; overflow-x: auto;
+  background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px;
+  white-space: pre;
+}
+.md pre.md-pre code {
+  padding: 0; border: 0; background: none; font-size: .92em; line-height: 1.6;
+  white-space: inherit;
+}
+.md pre.md-pre[data-lang]::before {          /* 围栏上的语言名：当角标显示 */
+  content: attr(data-lang); display: block; margin: -2px 0 4px;
+  font-family: ui-monospace, Menlo, Consolas, "Courier New", monospace;
+  font-size: .82em; color: var(--mut);
+}
+.md blockquote {
+  margin: .5em 0; padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--line); color: var(--mut);
+}
+.md hr.md-hr { border: 0; border-top: 1px solid var(--line); margin: .9em 0; }
+.md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.md del { color: var(--mut); }
+.md table.md-table {
+  border-collapse: collapse; margin: .5em 0; font-size: .96em;
+  display: block; max-width: 100%; overflow-x: auto;   /* 宽表格在框内横向滚，不撑破面板 */
+}
+.md table.md-table th, .md table.md-table td {
+  border: 1px solid var(--line); padding: 3px 8px; vertical-align: top;
+}
+.md table.md-table th { background: var(--bg-soft); font-weight: 600; }
+

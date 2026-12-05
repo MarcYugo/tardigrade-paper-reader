@@ -62,8 +62,9 @@ python run.py                     # 打开 http://127.0.0.1:8000
 | 14 | **暗夜模式** | 右上角一键切换。背景走枪灰（`#22262d`，卡片 `#2b3038`、页面 `#262b32`）、文字反近白；PDF 正文色是写死的，按"保留色相、反转明度"在 JS 换算（黑字→近白、彩色标题→同色系提亮），插图保持原样只压一点亮度。高亮改为**荧光**（很淡的同色底 + 高亮霓虹字 + `text-shadow` 外发光），调色盘色块同步发光。主题两级存储：`localStorage` 让首屏由 `<head>` 一行小脚本先套 class（不闪白），登录后以账号偏好 `theme` 为准。整套配色靠 CSS 变量双份语义色板，组件不再写死浅色。 |
 | 15 | **重排不跳页** | 缩放 / 窗口变化 / 目录栏与笔记栏开关都会改变页面尺寸进而**整页重建**；重建后按"页号 + 页内比例"还原滚动位置，目录跳转之后再缩放、拉窗口不会被弹回"上次读到的一页"。 |
 | 16 | **笔记图片导出** | 机械导出使用 Matplotlib + XKCD 三栏版式；Agent 图片在报告完成后生成 Python 绘图代码并交给 `draw-sandbox` 执行，默认沿用机械版风格且第一栏包含文献核查摘要，可通过 Agent 提示词调整风格与栏目。容器部署配置 `DRAW_SANDBOX_URL`（默认 `http://host.docker.internal:8090/v1/run`），可选 `DRAW_SANDBOX_API_KEY`；沙盒不要暴露公网。用户在导出弹窗的「🧪 沙盒设置」里可按账号改请求地址（存 `users.prefs.sandbox`，只影响本人；不填仍用环境变量 / 内置默认，可只填到端口，后端自动补 `/v1/run`）。 |
-| 17 | **转交 Key（给其它 Agent 读取笔记）** | 导出弹窗的「🔑 转交 Key」分栏可生成 / 删除账号的 transfer key（`ptk_…`，每账号最多 20 把，带备注名、创建时间、最近使用与调用次数；列表里可显示 / 复制 / 删除）。其它 Agent 拿 key 以 `Authorization: Bearer <key>`（也支持 `X-Transfer-Key` 头或 `?key=`）读取**该账号**的论文列表与笔记数据，不需要账号口令。Key 存独立集合 `transfer_keys`（`_id` = 用户名小写，`keys` = 多个该账号下的 key），与 `users` 集合同一时间创建；删除即立刻失效，注销账号时一并清除。数据复用「笔记导出」同一份 JSON 结构（`GET /api/transfer/papers/{doc_id}`，可加 `?mode=agent` 带 LLM 报告）。 |
+| 17 | **转交 Key（给其它 Agent 读取笔记）** | 导出弹窗的「🔑 转交 Key」分栏可生成 / 删除账号的 transfer key（`ptk_…`，每账号最多 20 把，带备注名、创建时间、最近使用与调用次数）。**库里只存摘要**（`key_hash`），明文只在生成响应里出现**一次**，列表显打码串、无法再次复制；丢了就删掉重建。其它 Agent 拿 key 以 `Authorization: Bearer <key>`（也支持 `X-Transfer-Key` 头或 `?key=`）读取**该账号**的论文列表与笔记数据，不需要账号口令。Key 存独立集合 `transfer_keys`（`_id` = 用户名小写，`keys` = 多个该账号下的 key），与 `users` 集合同一时间创建；删除即立刻失效，注销账号时一并清除。数据复用「笔记导出」同一份 JSON 结构（`GET /api/transfer/papers/{doc_id}`，可加 `?mode=agent` 带 LLM 报告）。 |
 | 18 | **通信桥技能（agent_comm）** | 作为 `agent_comm_service` 的 reader 侧：`XREADGROUP` 消费 `outside-in-stream`，按消息内容执行 **导出某篇论文笔记 / 阅读笔记列表 / 返回回答**，结果写回 `inside-out-stream`（由服务 dispatcher 落到 `agent:reply:{rid}`）并 `XACK`。**应用启动时自动托管**：后台线程每 `AGENT_COMM_PROBE_S`（默认 15s）探测通信服务 `/healthz`，**服务存在才轮询**，不在就等着（Redis 有积压也不取），服务回来自动恢复；`AGENT_COMM_AUTO=0` 可关闭。`--status` 体检服务与 Redis（流长度 / 积压）；回包超过 60KB（`export_notes` 则总是）把完整结果存通信服务 Redis（`agent:result:{rid}`），消息只回「摘要 + 引用」，用 `GET /v1/requests/{rid}/result` 取回完整笔记；账号归属**只认通信服务的盖章**（`envelope.owner` + `auth.mac`，密钥自动从同一个 MongoDB 的 `agent_gateway_meta` 读取），不再解析 `ptk_`、不看 `payload.user` / `AGENT_COMM_USER`，未盖章/验章失败直接回 `error`（本地调试可 `AGENT_COMM_ALLOW_UNSTAMPED=1` 回旧行为）。状态接口 `GET /api/agent-comm/status`；命令行 `python tools/comm_worker.py --status|--once`；LLM 侧工具 `comm_status` / `comm_poll` / `comm_reply`。 |
+| 19 | **文献核验（顶栏「📚 文献核验」）** | Agent 逐条检索 Crossref / OpenAlex / Semantic Scholar / arXiv，给每条参考文献配**正式链接**与**信任程度**；结果跟论文数据一样存库（MongoDB `refverify` 集合 / JSON 回退一个文件），刷新、换浏览器、隔天再看都还在，重复核验只补查没结论的条目（`POST /api/doc/{id}/refs/verify`，`refresh=true` 强制重查）。引用卡片里**状态只用图标**（`✓` 通过 / `✕` 不通过 / `?` 待核验）+ 信任度 + 「打开链接」；顶栏原「翻译全文」按钮由它替换（`runAllTrans()` 仍保留）。 |
 
 ### 2.2 后续计划（尚未实现）
 
@@ -468,7 +469,7 @@ paper-trans-to-html/                        ← 应用本体（本 README 所在
 | `seltrans` | 所选句译文卡片的正文与锚点 `{doc, key, item_id, si_from, text}` —— 刷新/重登后自动恢复 |
 | `images.files` / `images.chunks` | **插图本体（GridFS）**，`_id = "<doc_id>/<fname>"`，`metadata.doc_id` 建索引。重启、重建容器、换机器都不丢图；备份只需一条 `mongodump`。前端仍走 `/api/doc/{id}/img/{fname}` |
 | `users` | 账号（口令 PBKDF2 加盐哈希）+ `prefs`（见 3.5） |
-| `transfer_keys` | **转交 Key**：一个账号一行（`_id` = 用户名小写），`keys = [{id, name, key, created_at, last_used_at, uses}]`。与 `users` 集合同一时间创建；其它 Agent 持 key（`Authorization: Bearer`）读取该账号的论文数据 |
+| `transfer_keys` | **转交 Key**：一个账号一行（`_id` = 用户名小写），`keys = [{id, name, key_hash, key_masked, created_at, last_used_at, uses}]`；**只存摘要**（`keydigest.py`），拖库也拿不到可用 key。与 `users` 集合同一时间创建；其它 Agent 持 key（`Authorization: Bearer`）读取该账号的论文数据 |
 | `sessions` | 登录会话，TTL 索引自动过期 |
 | `settings` | **旧版**全局 LLM 配置，仅升级时读一次并自动归给最早创建的账号，之后不再写入 |
 

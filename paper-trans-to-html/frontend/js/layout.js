@@ -98,6 +98,18 @@ window.R2Layout = function (env) {
     if (it.w > best.w + 4 && bestOv < it.w * 0.7) return { x: it.x, w: it.w };
     return best;
   }
+  /* 块的视觉行数（卡片定宽用）：本地/Surya 一块是一行一个 `.ln`（linesData 逐行）；
+     Unlimited-OCR 是流式排版的整段，块内换行由 ulLineBreaks() 还原成 `<br>`。 */
+  function visualLineCount(it) {
+    const lds = it.linesData || [];
+    if (lds.length > 1) return lds.length;
+    const el = it.el && it.el.querySelector(".ulln");
+    if (!el) return 1;
+    const br = el.getElementsByTagName("br").length;
+    if (br) return br + 1;
+    const lh = parseFloat(getComputedStyle(el).lineHeight) || 0;
+    return lh > 0 ? Math.max(1, Math.round(el.offsetHeight / lh)) : 1;
+  }
   // 页面尺寸与批注栏宽度只跟窗口/缩放/有无笔记有关，不依赖已渲染的 DOM
   /* Unlimited-OCR 文档的默认显示比例。
      这一套解析给的是 PDF 真实字号（正文 12pt、标题 28pt），按 CSS_W(900) 铺满后
@@ -409,17 +421,30 @@ window.R2Layout = function (env) {
 
     for (const it of items) if (it.kind === "blk") applyNoteSide(it);
 
-    /* 卡片宽度 = **所在栏的宽度**（不是块的宽度）。
+    /* 卡片宽度默认 = **所在栏的宽度**（不是块的宽度）。
        块常常只是同一行被公式切开的一小段，按块宽出卡就会一行宽一行窄。
+       但「窄且多行」的块是**独立的一格**（作者署名/机构、并列的小块）：它旁边的
+       空白是这块自己的排版留白，不是本栏的正文。按栏宽铺卡会横跨到邻格甚至别栏上
+       —— Attention 首页的作者卡片就是 446px 横贯三列署名。这类块改成跟块等宽。
+       （单行的窄块不享受这条：那更可能是被公式切开的半行，仍按栏宽出卡。）
        先定宽再量高：宽度会改变换行行数，量高必须用最终宽度。 */
     const cols = pageColumns(items);
     for (const it of items) {
       if (it.kind !== "blk") continue;
       const col = it.col = columnOf(it, cols);
-      if (col) {
+      const ownW = !!(col && it.w > 0 && it.w < col.w - 8 && visualLineCount(it) > 1);
+      if (ownW) {
+        it.cardX = it.x + (it.ulXShift || 0);
+        it.cardW = it.w;
+        it.exp.style.left = "0px";
+        it.exp.style.width = it.w.toFixed(1) + "px";
+      } else if (col) {
+        it.cardX = col.x;
+        it.cardW = col.w;
         it.exp.style.left = (col.x - it.x - (it.ulXShift || 0)).toFixed(1) + "px";
         it.exp.style.width = col.w.toFixed(1) + "px";
       } else {
+        it.cardX = it.cardW = 0;
         it.exp.style.left = "";
         it.exp.style.width = "";
       }
@@ -431,7 +456,7 @@ window.R2Layout = function (env) {
       const inlineNotes = !env.noteSide && !it.nbox.hidden;   // 右侧模式下笔记不占版面
       if (it.tsec.hidden && it.stbox.hidden && !inlineNotes) continue;
       it.expH = it.exp.offsetHeight;
-      it.expW = Math.max(it.col ? it.col.w : it.w, inlineNotes ? it.nbox.offsetWidth : 0);
+      it.expW = Math.max(it.cardW || it.w, inlineNotes ? it.nbox.offsetWidth : 0);
     }
     // ⓪ Surya 内容和图片的避让（settleSuryaVertical 精确计算）：直接改 style.top，
     //    与卡片顶开（transform）互不干扰，幂等（同一布局内 syShift 不变）。
@@ -467,10 +492,10 @@ window.R2Layout = function (env) {
     const CARD_GAP = 6;                          // 卡片底与下方正文之间留的间隙
     const layoutX = it => it.x + (it.ulXShift || 0);
     const layoutY = it => it.y + (it.syShift || 0) + (it.ulShift || 0);
-    // 卡片的横向范围：卡片已按栏对齐（`exp.style.left` 挪到栏起点），所以不能再用
-    // 宿主的 `x/w` 判重叠，要拿**栏**的 x/w 去跟内容比。
+    // 卡片的横向范围：卡片已按栏（或按块自身）对齐（`exp.style.left`），所以不能再用
+    // 宿主的 `x/w` 判重叠，要拿上面量出来的**卡片矩形**（cardX/cardW）去跟内容比。
     const cardHits = (o, it) => {
-      const cx = o.col ? o.col.x : layoutX(o);
+      const cx = o.cardW ? o.cardX : layoutX(o);
       const cw = o.expW || o.w;
       return Math.max(0, Math.min(cx + cw, layoutX(it) + it.w) -
                         Math.max(cx, layoutX(it))) > 1;

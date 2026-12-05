@@ -28,6 +28,18 @@ window.R2Math = function (env) {
   const KATEX_JS = "vendor/katex/katex.min.js";
   const KATEX_CSS = "vendor/katex/katex.min.css";
   const MATH_DELIM_RE = /\\\(|\\\[|\$/;     // 文本里是否含数学定界符(\(、\[、$、$$)
+
+  /* 编号式文献引用：`[12]` / `[10, 30, 33, 34]` / `[9, 24, 26, 33–35]`。
+     OCR（unlimited-ocr 等）常把方括号数字整段包进 `$…$` / `\(…\)`，但它**不是公式**。
+     若按公式渲染：① 卡片里显示成数学排版（KaTeX 的 mpunct 逗号）；
+     ② 这一截字符在 DOM 里被 KaTeX 宿主替掉、没有 `[data-g]` span ——
+     `r2-refs.js` 的 `.cite` 标记只能打在 `[data-g]` span 上，于是**多编号引用点不出卡片**
+     （单条 `[17]` 常常没被包进 `$`，看着是正常的）。
+     后端 `backend_unlimited_ocr._CITE_TOKEN_RE` 同口径（改一处要同步）。 */
+  const CITE_TOKEN_RE = /^\[\s*\d{1,3}(?:\s*[,;，、\-\u2013\u2014]\s*\d{1,3})*\s*\]$/;
+  function looksLikeCite(s) {
+    return CITE_TOKEN_RE.test(String(s == null ? "" : s).trim());
+  }
   let _katexP = null;
   let _katexReady = false;      // 组件是否已加载完(未就绪时公式回退原文字)
 
@@ -144,8 +156,14 @@ window.R2Math = function (env) {
     const re = /\\\(([^]*?)\\\)|\$\$([^]*?)\$\$|\$([^$\n]{1,120}?)\$/g;
     const out = []; let last = 0, m;
     while ((m = re.exec(s))) {
-      let latex = (m[1] != null ? m[1] : (m[2] != null ? m[2] : m[3]));
-      if (m[3] != null && (/^\s|\s$/.test(latex) || (!loose && !/[\\_^{}]/.test(latex)))) continue;
+      let latex = (m[1] != null ? m[1] : (m[2] != null ? m[2] : m[3]));      // 文献引用（`$[10, 30, 33, 34]$` / `\([3, 5]\)`）：只摘定界符，当普通正文留着。
+      // 不换成 KaTeX —— 否则正文那一截没有 `[data-g]` span，引用卡片就点不出来。
+      if (looksLikeCite(latex)) {
+        if (m.index > last) out.push(s.slice(last, m.index));
+        out.push(latex.trim());
+        last = m.index + m[0].length;
+        continue;
+      }      if (m[3] != null && (/^\s|\s$/.test(latex) || (!loose && !/[\\_^{}]/.test(latex)))) continue;
       if (m.index > last) out.push(s.slice(last, m.index));
       out.push({ latex: latex.trim(), raw: m[0] });
       last = m.index + m[0].length;
@@ -743,7 +761,7 @@ window.R2Math = function (env) {
 
   /* ============ 对外接口 ============ */
   return {
-    ensureKatex, docNeedsMath, renderInlineMath, renderKnownLatex,
+    ensureKatex, docNeedsMath, renderInlineMath, renderKnownLatex, looksLikeCite,
     inlineMathOf, _mathIdxAt, _rightAfterMath,
     finalizeInlineMath, _inlineMathRoom, finalizeDisplayMath, formulaBodyWidth, mathSizePx,
     katexRender, mathTexOf, mathBlockOf, formulaBaseSize, _katexBoxes,

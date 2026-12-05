@@ -275,6 +275,52 @@ window.R2Refs = function (deps) {
     return label;
   }
 
+  /* 文献核验状态：**只用图标**展示（文字说明只放在 title 里，不占卡片版面）。
+     ✓ 核验通过 / ✕ 核验不通过 / ? 待核验 —— 数据来自 `entries[i].verify`
+     （后端 `backend/ref_verify.py`，跟论文数据一起存）。 */
+  const VERIFY_STATE = {
+    passed: { icon: "✓", cls: "v-ok", label: "核验通过" },
+    failed: { icon: "✕", cls: "v-bad", label: "核验不通过" },
+    pending: { icon: "?", cls: "v-wait", label: "待核验" },
+  };
+
+  /* 一条参考文献的命中信息（学术库查到的标题 / 年份 / 来源）。
+     状态图标与信任程度不在这里 —— 它们合成一个「核验标记」放在「打开链接」右侧（见 verifyTag）。 */
+  function verifyMeta(e) {
+    const v = e && e.verify;
+    const bits = [];
+    if (v && v.title) {
+      bits.push((v.status === "failed" ? "最相近：" : "") + v.title);
+    }
+    if (v && v.year) bits.push(String(v.year));
+    if (v && v.source) bits.push(v.source);
+    if (!bits.length) return null;
+    const row = mk("div", "rp-meta");
+    row.appendChild(mk("span", "rp-src", bits.join(" · ")));
+    return row;
+  }
+
+  /* 核验标记：状态图标 + 信任程度，**一起**放在「打开链接」右侧（图标在前）。
+     没核验过 / 网络不可用时只有图标（?），没有数字。 */
+  function verifyTag(e) {
+    const v = e && e.verify;
+    const st = VERIFY_STATE[(v && v.status) || "pending"] || VERIFY_STATE.pending;
+    const tag = mk("span", "rp-vtag");
+    const ic = mk("span", "rp-vs " + st.cls, st.icon);
+    ic.title = "文献核验：" + st.label
+      + (v && v.message ? "（" + v.message + "）" : "");
+    tag.appendChild(ic);
+    if (v && typeof v.confidence === "number") {
+      // 不通过时那个数不是“可信”，而是“最像的那条有多像”，换个说法免得不误导
+      const name = v.status === "failed" ? "最高相似度 " : "信任度 ";
+      const conf = mk("span", "rp-conf",
+        name + Math.round(v.confidence * 100) + "%");
+      conf.title = v.message || "";
+      tag.appendChild(conf);
+    }
+    return tag;
+  }
+
   function openFor(chip) {
     if (!data) return;
     const idxs = String(chip.dataset.refs || "").split(",")
@@ -303,6 +349,8 @@ window.R2Refs = function (deps) {
       const main = mk("div", "rp-main");
       main.appendChild(mk("div", "rp-text",
         e.text || "（这一条没有可显示的文本）"));
+      const meta = verifyMeta(e);
+      if (meta) main.appendChild(meta);
       const acts = mk("div", "rp-acts");
       const jb = mk("button", "", "定位原文 ↧");
       jb.dataset.jump = String(i);
@@ -310,13 +358,17 @@ window.R2Refs = function (deps) {
       const cb = mk("button", "", "复制");
       cb.dataset.copy = String(i);
       acts.appendChild(cb);
-      if (e.uri) {
+      // 核验查到的文献链接优先（学术库给的正式页），没有就用 PDF 注释里的外链
+      const url = (e.verify && e.verify.url) || e.uri;
+      if (url) {
         const a = mk("a", "", "打开链接 ↗");
-        a.href = e.uri;
+        a.href = url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
+        if (e.verify && e.verify.title) a.title = e.verify.title;
         acts.appendChild(a);
       }
+      acts.appendChild(verifyTag(e));   // 状态图标 + 信任度，跟在链接右侧
       main.appendChild(acts);
       item.appendChild(main);
       box.appendChild(item);

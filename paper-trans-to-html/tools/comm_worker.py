@@ -15,7 +15,8 @@
 | --- | --- | --- |
 | `AGENT_COMM_AUTO` | `1` | 应用启动时是否自动托管通信桥（`0` = 不轮询） |
 | `AGENT_COMM_PROBE_S` | `15` | 多久重新探测一次通信服务 |
-| `AGENT_COMM_URL` | 依次探测 `127.0.0.1:8090` / `:9500` | 通信服务地址（仅健康检查用） |
+| `AGENT_COMM_URL` | 依次探测 `127.0.0.1:8090` / `:9500`（`http` + `https`） | 通信服务地址（仅健康检查用） |
+| `AGENT_COMM_TLS_VERIFY` | `1`（校验） | 通信服务开了 TLS 时用：`0` = 不校验（仅本机调试），或填 CA / 自签名证书路径 |
 | `AGENT_COMM_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis 连接串（compose 开了 `requirepass` 后要带口令：`redis://:密码@127.0.0.1:6379/0`） |
 | `AGENT_COMM_STREAM_IN` | `outside-in-stream` | 待处理消息流（消费组 `outside-in-workers`） |
 | `AGENT_COMM_STREAM_OUT` | `inside-out-stream` | 结果回写流（dispatcher 落到 `agent:reply:{rid}`） |

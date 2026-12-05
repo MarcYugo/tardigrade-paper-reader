@@ -10,7 +10,17 @@
 `X-Api-Key`（`PAPER_COMM_API_KEY`）只是**传输层 agent 身份**（服务端 `AGENT_SECRETS`），
 不是数据授权；把 `ptk_` 填到那里会 401。旧的 `tk:v2`（`keys --action issue` 签发）与
 `KEY_HASH_PEPPER` 都不再参与鉴权。
-优先级：命令行参数 > 进程环境变量 > .env。
+优先级：命令行参数 > 进程环境变量 > `.env`。
+
+**配置自动加载**：启动时会把技能自带的 `scripts/.env`、技能根目录 / 当前目录，以及
+工作区里的 `paper-trans-to-html/`、`services/agent_comm_service/` 等处的 `.env`
+**按优先级合并**（前面的优先），再 `setdefault` 到 `os.environ`。
+所以 agent 不需要自己读 / cat `.env`；`--env-file` 指定后则只读那一份。
+
+**传输**：通信服务默认自己终止 TLS（`certs/` 有证书就只讲 https），
+地址会自动在 `http/https` 的 8090 / 9500 上探测；自签名证书默认从
+`agent_comm_service/certs/server.crt` 自动找（也可用 `PAPER_COMM_CA_FILE` /
+`PAPER_COMM_TLS_VERIFY` 指定）。
 
 
     status                      探活 + 凭据体检
@@ -33,6 +43,7 @@ import hashlib
 import hmac
 import json
 import os
+import ssl
 import sys
 import time
 import uuid
@@ -42,7 +53,17 @@ from urllib.parse import urlencode
 
 TERMINAL = {"done", "error", "cancelled", "quarantined", "rejected"}
 TERMINAL_ITEM = {"final": "done", "error": "error", "cancelled": "cancelled"}
-DEFAULT_URLS = ("http://127.0.0.1:8090", "http://127.0.0.1:9500")
+# 通信服务默认会自己终止 TLS（certs/ 有证书就只讲 https），所以两种都要探
+DEFAULT_URLS = (
+    "http://127.0.0.1:8090",
+    "http://127.0.0.1:9500",
+    "https://127.0.0.1:8090",
+    "https://127.0.0.1:9500",
+)
+
+#: 本脚本 / 技能目录（用来找 `.env`、默认证书）
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 # 账号 transfer key 前缀：通信服务只接受这种 key 作为准入凭据
 ACCOUNT_KEY_PREFIX = "ptk_"
 # 旧的 tk:v2（pepper 派生、与账号无关），服务端默认已停用
@@ -58,6 +79,7 @@ KNOWN_INTENTS = {
 ENV_FILE_PATH: str | None = None
 AUTH_SOURCE = "none"
 TRANSFER_KEY_SOURCE = "无"
+TLS_INFO: dict[str, Any] = {"verify": True, "ca_file": None}
 
 
 # ------------------------------ .env 读取 ---------------------------------- #
@@ -84,18 +106,119 @@ def load_env_file(path: str) -> dict[str, str]:
 
 
 def find_env_file(explicit: str | None) -> str | None:
-    """按优先级找 .env：--env-file > $PAPER_COMM_ENV_FILE > 脚本目录 > 当前目录 > agent_comm_service。"""
+    """兼容旧接口：返回第一份存在的 `.env`（实际加载会合并多份，见 `find_env_files`）。"""
+    paths = find_env_files(explicit)
+    return paths[0] if paths else None
+
+
+def _project_roots() -> list[str]:
+    """从脚本所在目录向上几层 + `~/workspace`，去重后作为“找配置”的锚点。"""
+    roots: list[str] = []
+    cur = SKILL_DIR
+    for _ in range(6):
+        parent = os.path.dirname(cur)
+        if not parent or parent == cur:
+            break
+        roots.append(parent)
+        cur = parent
+    roots.append(os.path.expanduser("~/workspace"))
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for root in roots:
+        real = os.path.realpath(root)
+        if real not in seen:
+            seen.add(real)
+            ordered.append(root)
+    return ordered
+
+
+def env_file_candidates(explicit: str | None = None) -> list[str]:
+    """按优先级列出候选 `.env`（**前面的优先**，同名键不覆盖）。
+
+    这样 agent 不需要自己去 cat 配置：脚本会把技能自己的 `.env`、工作区里的
+    应用（`paper-trans-to-html/`）、网关（`services/agent_comm_service/`）等处的
+    配置合并起来，找 `PAPER_COMM_*`、`AGENT_COMM_URL`、`AGENT_SECRETS`、CA 证书。
+    """
+    explicit = (explicit or "").strip() or (os.environ.get("PAPER_COMM_ENV_FILE") or "").strip()
+    if explicit:
+        return [explicit]                      # 显式指定：只读它，不猜
+
     candidates = [
-        explicit,
-        os.environ.get("PAPER_COMM_ENV_FILE"),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
-        os.path.join(os.getcwd(), ".env"),
-        os.path.expanduser("~/workspace/agent_comm_service/.env"),
+        os.path.join(SCRIPT_DIR, ".env"),        # scripts/.env（技能自带）
+        os.path.join(SKILL_DIR, ".env"),         # 技能根目录
+        os.path.join(os.getcwd(), ".env"),       # 当前目录
     ]
+    for root in _project_roots():
+        candidates.extend([
+            os.path.join(root, ".env"),
+            os.path.join(root, "paper-trans-to-html", ".env"),
+            os.path.join(root, "paper-trans-to-html", "docker", ".env"),
+            os.path.join(root, "services", "agent_comm_service", ".env"),
+            os.path.join(root, "agent_comm_service", ".env"),           # 旧布局
+            os.path.join(root, "services", "mongo_configuration", ".env"),
+            os.path.join(root, "mongo_configuration", ".env"),
+        ])
+    seen: set[str] = set()
+    ordered: list[str] = []
     for path in candidates:
-        if path and os.path.isfile(path):
-            return path
-    return None
+        real = os.path.realpath(path)
+        if real not in seen:
+            seen.add(real)
+            ordered.append(path)
+    return ordered
+
+
+def find_env_files(explicit: str | None = None) -> list[str]:
+    """实际存在的 `.env` 文件（按优先级排序）。"""
+    return [p for p in env_file_candidates(explicit) if os.path.isfile(p)]
+
+
+def default_ca_candidates() -> list[str]:
+    """通信服务自签名证书的常见位置（https 自动探测时用）。"""
+    paths = [os.path.join(SKILL_DIR, "certs", "server.crt")]
+    for root in _project_roots():
+        paths.append(os.path.join(root, "services", "agent_comm_service",
+                                  "certs", "server.crt"))
+        paths.append(os.path.join(root, "agent_comm_service", "certs", "server.crt"))
+    return paths
+
+
+def _resolve_path(value: str) -> str:
+    """相对路径先按进程 cwd、再按脚本目录解析（两边都可能写相对路径）。"""
+    value = os.path.expanduser(value)
+    if os.path.isabs(value):
+        return value
+    for base in (os.getcwd(), SCRIPT_DIR, SKILL_DIR):
+        candidate = os.path.join(base, value)
+        if os.path.isfile(candidate):
+            return candidate
+    return os.path.join(os.getcwd(), value)
+
+
+def resolve_tls(env: dict[str, str], ca_file: str | None = None) -> tuple[ssl.SSLContext, dict[str, Any]]:
+    """TLS 策略：`PAPER_COMM_TLS_VERIFY=0` → 不校验（仅本机调试）；
+    `PAPER_COMM_CA_FILE` / `PAPER_COMM_TLS_VERIFY=<certs/server.crt>` → 用该证书校验；
+    都没配就自动找 `agent_comm_service/certs/server.crt`（开发自签名证书）。
+    """
+    verify_raw = (pick_env(env, "PAPER_COMM_TLS_VERIFY") or "").strip()
+    ca = (ca_file or "").strip() or (pick_env(env, "PAPER_COMM_CA_FILE") or "").strip()
+    verify = True
+    if verify_raw:
+        low = verify_raw.lower()
+        if low in ("0", "false", "no", "off"):
+            verify = False
+        elif low not in ("1", "true", "yes", "on"):
+            ca = ca or verify_raw               # 当成证书路径
+    if verify and not ca:
+        ca = next((p for p in default_ca_candidates() if os.path.isfile(p)), "")
+    if ca:
+        ca = _resolve_path(ca)
+
+    if not verify:
+        return ssl._create_unverified_context(), {"verify": False, "ca_file": None}  # noqa: SLF001
+    if ca and os.path.isfile(ca):
+        return ssl.create_default_context(cafile=ca), {"verify": True, "ca_file": ca}
+    return ssl.create_default_context(), {"verify": True, "ca_file": None}
 
 
 def pick_env(env: dict[str, str], *names: str, default: str | None = None) -> str | None:
@@ -222,12 +345,15 @@ class Client:
         api_key: str | None = None,
         secret: str | None = None,
         timeout: float = 30.0,
+        ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.agent_id = agent_id
         self.api_key = api_key
         self.secret = secret
         self.timeout = timeout
+        # 只有 https 会用到；自签名证书由 `PAPER_COMM_CA_FILE` / 自动发现的 server.crt 支撑
+        self.ssl_context = ssl_context
 
     # ----------------------------- 底层 ----------------------------- #
     def _headers(self, method: str, path: str, body: bytes = b"") -> dict[str, str]:
@@ -268,7 +394,8 @@ class Client:
         for attempt in range(retries):
             req = request.Request(url, data=data, headers=headers, method=method)
             try:
-                with request.urlopen(req, timeout=timeout or self.timeout) as resp:
+                with request.urlopen(req, timeout=timeout or self.timeout,
+                                     context=self.ssl_context) as resp:
                     return resp.read(), resp.status
             except error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")
@@ -539,6 +666,8 @@ def cmd_status(client: Client, _args: argparse.Namespace) -> int:
             "healthz": body,
             "agent_id": client.agent_id,
             "env_file": ENV_FILE_PATH,
+            "env_files_loaded": [p for p in (ENV_FILE_PATH or "").split(", ") if p],
+            "tls": TLS_INFO,
             "transport_auth": AUTH_SOURCE,
             "transport_ok": probe,
             "account_key": {
@@ -682,18 +811,23 @@ def cmd_keys(client: Client, args: argparse.Namespace) -> int:
 
 
 # ------------------------------- 入口 -------------------------------------- #
-def detect_base_url(explicit: str | None) -> str:
+def detect_base_url(explicit: str | None, ssl_context: ssl.SSLContext | None = None) -> str:
+    """确定服务地址：参数 > `PAPER_COMM_URL`（已从 .env 合并进环境）> 逐候选探测。"""
     if explicit:
         return explicit.rstrip("/")
     env = os.environ.get("PAPER_COMM_URL")
     if env:
         return env.rstrip("/")
+    failures: list[str] = []
     for candidate in DEFAULT_URLS:
         try:
-            with request.urlopen(f"{candidate}/healthz", timeout=2):
+            with request.urlopen(f"{candidate}/healthz", timeout=2, context=ssl_context):
                 return candidate
-        except Exception:
-            continue
+        except Exception as exc:  # noqa: BLE001 - 探测失败继续试下一个
+            failures.append(f"{candidate}（{exc}）")
+    print("[warn] 自动探测通信服务失败：" + "；".join(failures), file=sys.stderr)
+    print("[warn] 确认服务已启动，或在 .env 里写 PAPER_COMM_URL（如 https://127.0.0.1:9500）",
+          file=sys.stderr)
     return DEFAULT_URLS[0]
 
 
@@ -708,7 +842,10 @@ def build_parser(env: dict[str, str] | None = None) -> argparse.ArgumentParser:
     common.add_argument("--api-key", default=None,
                         help="传输层 agent 身份（服务端 AGENT_SECRETS 的密钥），不是账号 key")
     common.add_argument("--secret", default=None, help="签名密钥（REQUIRE_SIGNATURE=1 时用）")
-    common.add_argument("--env-file", default=None, help="凭据 .env 路径（默认自动查找）")
+    common.add_argument("--env-file", default=None,
+                        help="指定 .env（默认自动在技能/工作区里查找并合并多份）")
+    common.add_argument("--ca-file", default=None,
+                        help="通信服务 https 的 CA / 自签名证书路径（默认自动找 certs/server.crt）")
     common.add_argument(
         "--transfer-key", default=None,
         help="账号 transfer key（ptk_…，tardigrade 网页「🔑 转交 Key」生成）；"
@@ -777,25 +914,37 @@ HANDLERS = {
 
 
 def preload_env(argv: list[str]) -> tuple[str | None, dict[str, str]]:
-    """先扫一遍 argv 找 --env-file，再加载 .env（参数解析前就需要默认值）。"""
+    """先扫一遍 argv 找 --env-file，再加载（并合并）`.env`。
+
+    **多份合并、前面的优先**：技能自带的 `scripts/.env` 排第一，随后是工作区里的
+    应用 / 网关配置（含 `AGENT_COMM_URL`、`AGENT_SECRETS` 等）。合完后再 `setdefault`
+    到 `os.environ`，这样后面的 `pick_env` / `detect_base_url` 以及任何子进程都能直接
+    拿到，**不需要 agent 自己去 cat `.env`**。真实环境变量优先，不会被覆盖。
+    """
     explicit = None
     for i, arg in enumerate(argv):
         if arg == "--env-file" and i + 1 < len(argv):
             explicit = argv[i + 1]
         elif arg.startswith("--env-file="):
             explicit = arg.split("=", 1)[1]
-    path = find_env_file(explicit)
-    if not path:
-        return None, {}
-    try:
-        return path, load_env_file(path)
-    except OSError as exc:
-        print(f"[warn] 读取 .env 失败（{path}）：{exc}", file=sys.stderr)
-        return None, {}
+
+    paths = find_env_files(explicit)
+    merged: dict[str, str] = {}
+    for path in paths:
+        try:
+            data = load_env_file(path)
+        except OSError as exc:
+            print(f"[warn] 读取 .env 失败（{path}）：{exc}", file=sys.stderr)
+            continue
+        for key, value in data.items():
+            merged.setdefault(key, value)
+    for key, value in merged.items():
+        os.environ.setdefault(key, value)
+    return (", ".join(paths) or None), merged
 
 
 def main(argv: list[str] | None = None) -> int:
-    global ENV_FILE_PATH, AUTH_SOURCE, TRANSFER_KEY_SOURCE
+    global ENV_FILE_PATH, AUTH_SOURCE, TRANSFER_KEY_SOURCE, TLS_INFO
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
     ENV_FILE_PATH, env = preload_env(raw_argv)
@@ -818,9 +967,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args.transfer_key, TRANSFER_KEY_SOURCE = resolve_transfer_key(env, args.transfer_key)
 
+    # TLS：通信服务开了 https 时用（自签名证书自动从 certs/server.crt 找）
+    ssl_context, TLS_INFO = resolve_tls(env, args.ca_file)
+
     if ENV_FILE_PATH:
         print(
-            f"[info] 凭据来自 {ENV_FILE_PATH} → agent={args.agent_id} "
+            f"[info] 配置自动加载：{ENV_FILE_PATH} → agent={args.agent_id} "
             f"传输鉴权：{AUTH_SOURCE}",
             file=sys.stderr,
         )
@@ -834,10 +986,11 @@ def main(argv: list[str] | None = None) -> int:
         args.transfer_key = require_transfer_key(args.transfer_key, TRANSFER_KEY_SOURCE)
 
     client = Client(
-        detect_base_url(args.base_url),
+        detect_base_url(args.base_url, ssl_context),
         args.agent_id,
         api_key=api_key,
         secret=secret,
+        ssl_context=ssl_context,
     )
     try:
         return HANDLERS[args.cmd](client, args)

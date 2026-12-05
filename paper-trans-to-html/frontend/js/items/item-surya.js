@@ -20,7 +20,16 @@ window.R2ItemSurya = function (env) {
   "use strict";
   const { el, splitSentences, bodyRunOf, mathBlockOf, mathSizePx,
           katexReady, katexRender, renderInlineMath, _katexBoxes,
-          itemById, nextOrd, pages } = env;
+          itemById, nextOrd, pages, looksLikeCite } = env;
+
+  /* 编号式文献引用（`[12]` / `[10, 30, 33, 34]`）的兜底判据：与 `r2-math.js` 的
+     `looksLikeCite` 同口径。这类文本被解析侧误标成行内公式时，按公式渲染会让那一截
+     字符不在任何 `[data-g]` span 里 → `r2-refs.js` 的 `.cite` 标记无处可打，
+     引用卡片点不出来；所以一律按正文处理。 */
+  const SY_CITE_RE = /^\[\s*\d{1,3}(?:\s*[,;，、\-–—]\s*\d{1,3})*\s*\]$/;
+  const suryaIsCite = (typeof looksLikeCite === "function")
+    ? looksLikeCite
+    : (s) => SY_CITE_RE.test(String(s == null ? "" : s).trim());
 
   function buildSuryaItem(t, S, pageEl, pi) {
     const bx = t.x * S, by = t.y * S;
@@ -151,6 +160,7 @@ window.R2ItemSurya = function (env) {
       const a = m && m.a | 0, b = m && m.b | 0;
       const latex = String((m && m.latex) || "").trim();
       if (!latex || !(b > a) || a < 0 || b > canonical.length) continue;
+      if (suryaIsCite(latex)) continue;   // 编号引用不是公式（否则引用卡片点不出来）
       out.push({ a, b, latex });
     }
     return out.length ? out : null;

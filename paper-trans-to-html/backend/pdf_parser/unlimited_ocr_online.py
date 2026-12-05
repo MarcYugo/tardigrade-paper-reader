@@ -350,13 +350,13 @@ def _crop_pdf_image(page, box: tuple[float, float, float, float], images_dir: Pa
     返回的 `bbox` 是**页面 pt**（与本地链路一致：页面 `w/h` 就是 pt、`dpi=72`，
     所以 `backend_unlimited_ocr._figure_image` 的 `scale` 是 1）。
     """
-    import fitz  # 局部导入：只有裁图需要 Rect
+    import pymupdf  # 局部导入：只有裁图需要 Rect
 
     x0, y0, x1, y1 = box
     rect = (x0 / 1000.0 * page.rect.width, y0 / 1000.0 * page.rect.height,
             x1 / 1000.0 * page.rect.width, y1 / 1000.0 * page.rect.height)
-    padded = fitz.Rect(rect[0] - pad_pt, rect[1] - pad_pt,
-                       rect[2] + pad_pt, rect[3] + pad_pt) & page.rect
+    padded = pymupdf.Rect(rect[0] - pad_pt, rect[1] - pad_pt,
+                          rect[2] + pad_pt, rect[3] + pad_pt) & page.rect
     if padded.is_empty or padded.width <= 0 or padded.height <= 0:
         return None
     crop = page.get_pixmap(clip=padded, dpi=max(48, int(crop_dpi)), alpha=False)
@@ -505,7 +505,7 @@ def convert_result(data: dict, pdf_path: str | Path, *,
     """
     options = opts or {}
     try:
-        import fitz  # PyMuPDF
+        import pymupdf
     except ImportError as exc:                  # 裁图 / 页面尺寸都要它
         raise UnlimitedOcrOnlineUnavailable(
             f"缺少 PyMuPDF（用于页面尺寸与插图裁剪）：{exc}") from exc
@@ -534,7 +534,7 @@ def convert_result(data: dict, pdf_path: str | Path, *,
     pages_raw = [p for p in (data.get("pages") or []) if isinstance(p, dict)]
     pages_raw.sort(key=lambda p: int(p.get("page_num") or 0))
 
-    doc = fitz.open(str(pdf_path))
+    doc = pymupdf.open(str(pdf_path))
     body_hint = 0.0
     try:
         # 文字层正文字号（校准渲染字号用；扫描件拿不到就是 0）

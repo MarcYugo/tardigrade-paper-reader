@@ -128,7 +128,7 @@ def render_pages(pdf_path: str | Path, *, dpi: int = 192, page_numbers=None):
     `page_numbers` 传 1 基页码集合可只渲染部分页面；None = 全部。
     """
     try:
-        import fitz  # PyMuPDF
+        import pymupdf
     except ImportError as exc:
         raise SuryaUnavailable(f"缺少 PyMuPDF（用于页面渲染）：{exc}") from exc
     try:
@@ -143,7 +143,7 @@ def render_pages(pdf_path: str | Path, *, dpi: int = 192, page_numbers=None):
     use_dpi = max(48, min(600, int(dpi or 192)))
     picks = None if page_numbers is None else {int(p) for p in page_numbers}
     out: list[tuple[int, object]] = []
-    doc = fitz.open(str(pdf_path))
+    doc = pymupdf.open(str(pdf_path))
     try:
         for pno in range(1, doc.page_count + 1):
             if picks is not None and pno not in picks:

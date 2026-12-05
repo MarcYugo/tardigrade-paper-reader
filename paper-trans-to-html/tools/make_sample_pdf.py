@@ -8,14 +8,14 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 
 OUT = Path(__file__).resolve().parent.parent / "samples" / "sample.pdf"
 
 
 def main() -> None:
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    doc = fitz.open()
+    doc = pymupdf.open()
 
     # 第一页：标题 / 摘要 / 正文 / 图
     page = doc.new_page(width=612, height=792)
@@ -28,7 +28,7 @@ def main() -> None:
         nonlocal y
         fname = "tibo" if bold else "tiro"
         page.insert_textbox(
-            fitz.Rect(x0, y, x1, y + size * 2.0),
+            pymupdf.Rect(x0, y, x1, y + size * 2.0),
             s, fontname=fname, fontsize=size, color=color)
         y += size * 1.5 + gap
 
@@ -60,19 +60,19 @@ def main() -> None:
 
     # ---------- 插图(真实点阵图，用于验证图片抽取) ----------
     text("Figure 1.  Architecture of the proposed system.", 11, bold=False, gap=2)
-    tmpdoc = fitz.open()
+    tmpdoc = pymupdf.open()
     tp = tmpdoc.new_page(width=520, height=240)
-    tp.draw_rect(fitz.Rect(0, 0, 520, 240), color=None, fill=(0.93, 0.94, 0.97))
-    tp.draw_circle(fitz.Point(110, 120), 62, color=(0.15, 0.35, 0.85), width=3)
-    tp.draw_rect(fitz.Rect(180, 60, 470, 180), color=(0.1, 0.55, 0.3), width=2,
+    tp.draw_rect(pymupdf.Rect(0, 0, 520, 240), color=None, fill=(0.93, 0.94, 0.97))
+    tp.draw_circle(pymupdf.Point(110, 120), 62, color=(0.15, 0.35, 0.85), width=3)
+    tp.draw_rect(pymupdf.Rect(180, 60, 470, 180), color=(0.1, 0.55, 0.3), width=2,
                  fill=(0.86, 1.0, 0.9))
-    tp.insert_textbox(fitz.Rect(20, 15, 500, 70),
+    tp.insert_textbox(pymupdf.Rect(20, 15, 500, 70),
                       "Sample embedded figure (raster)", fontsize=16)
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
         tmp_path = f.name
-    tp.get_pixmap(matrix=fitz.Matrix(1, 1)).save(tmp_path)
+    tp.get_pixmap(matrix=pymupdf.Matrix(1, 1)).save(tmp_path)
     tmpdoc.close()
-    img_rect = fitz.Rect(x0, y + 6, x0 + 400, y + 196)
+    img_rect = pymupdf.Rect(x0, y + 6, x0 + 400, y + 196)
     page.insert_image(img_rect, filename=tmp_path)
     Path(tmp_path).unlink(missing_ok=True)
     y = img_rect.y1 + 30
@@ -84,7 +84,7 @@ def main() -> None:
 
     # 第二页：参考文献，便于验证多页滚动
     page2 = doc.new_page(width=612, height=792)
-    page2.insert_textbox(fitz.Rect(56, 60, 556, 120), "References", fontname="tiro", fontsize=14)
+    page2.insert_textbox(pymupdf.Rect(56, 60, 556, 120), "References", fontname="tiro", fontsize=14)
     refs = [
         "Vaswani, A., et al. Attention is all you need. NeurIPS 2017.",
         "Vasiliev, Y. Natural Language Processing with Transformers. 2020.",
@@ -94,7 +94,7 @@ def main() -> None:
     ]
     refy = 92
     for r in refs:
-        page2.insert_textbox(fitz.Rect(56, refy, 556, refy + 20), r,
+        page2.insert_textbox(pymupdf.Rect(56, refy, 556, refy + 20), r,
                              fontname="tiro", fontsize=10.5)
         refy += 24
 

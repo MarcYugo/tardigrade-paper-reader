@@ -28,6 +28,7 @@
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
   let DOC = null, META = null;
+  let refsData = null;   // 引用跳转数据（GET /api/doc/{id}/refs，含文献核验结果）
   let zoomIdx = ZOOMS.indexOf(1);          // 默认 100%（= 80% + 4 格）
   let posRestored = false;   // 首次进入是否已按服务端的 `last_pos` 定位过（见 restoreLastPos）
   const ZOOM = () => ZOOMS[zoomIdx];
@@ -635,7 +636,7 @@
        · katexReady 是模块内部的 let（加载完才置 true），只能按函数取。
      原来的 KATEX_* 常量、_katexP / _katexReady、各类对齐与宽度缓存都随模块走了。 */
   const {
-    ensureKatex, docNeedsMath, renderInlineMath, renderKnownLatex,
+    ensureKatex, docNeedsMath, renderInlineMath, renderKnownLatex, looksLikeCite,
     inlineMathOf, _mathIdxAt, _rightAfterMath,
     finalizeInlineMath, _inlineMathRoom, finalizeDisplayMath, formulaBodyWidth, mathSizePx,
     katexRender, mathTexOf, mathBlockOf, formulaBaseSize, _katexBoxes,
@@ -653,6 +654,29 @@
     ? R2Refs({ root: pagesEl })
     : { set() {}, markAll() {}, markItem() {} };
 
+  /* 文献核验（顶栏「📚 文献核验」→ 弹窗，见 js/ref-verify.js）：
+     Agent 联网检索学术库 → 链接 / 信任程度 / 三态状态；结果存服务端，
+     核验完成后重新拉一次 /refs 并**重打引用标记**（卡片立刻能看到新结果）。 */
+  async function reloadRefs() {
+    const d = await api("/api/doc/" + docId + "/refs").catch(() => null);
+    refsData = d;
+    refsUi.set(d);
+    refsUi.markAll();
+    return d;
+  }
+  const refVerifyUi = (typeof R2RefVerify === "function")
+    ? R2RefVerify({
+        docId, api,
+        toast: (msg) => toast(msg),
+        showErr: (msg) => showNotice(msg, true),
+        getData: () => refsData,
+        onUpdated: (d) => { refsData = d; refsUi.set(d); refsUi.markAll(); },
+      })
+    : null;
+  if ($("btnRefVerify")) {
+    $("btnRefVerify").onclick = () => { if (refVerifyUi) refVerifyUi.open(); };
+  }
+
   /* ============ 块级渲染器：已拆到 js/items/ ============
      · items/item-unlimited.js  Unlimited-OCR（块级流式排版，DOM 类名 ul-*）
      · items/item-surya.js      Surya 2（块级流式排版，DOM 类名 sy-*）
@@ -664,12 +688,12 @@
   const { buildUnlimitedItem, ulInlineMath, ulLineBreaks, ulCleanNode,
           finalizeUnlimitedBlocks, settleUnlimitedLayout } = R2ItemUl({
     el, splitSentences, bodyRunOf, mathBlockOf, mathSizePx, katexReady, katexRender,
-    _katexBoxes, itemById, nextOrd, pages,
+    _katexBoxes, itemById, nextOrd, pages, looksLikeCite,
   });
   const { buildSuryaItem, suryaInlineMath, suryaLineBreaks, suryaTableMath,
           finalizeSuryaBlocks, settleSuryaVertical } = R2ItemSurya({
     el, splitSentences, bodyRunOf, mathBlockOf, mathSizePx, katexReady, katexRender,
-    renderInlineMath, _katexBoxes, itemById, nextOrd, pages,
+    renderInlineMath, _katexBoxes, itemById, nextOrd, pages, looksLikeCite,
   });
   const { buildTextItem, finalizeLocalBlocks } = R2ItemLocal({
     el, FONT, splitSentences, bodyRunOf, katexReady, renderInlineMath,
@@ -1156,7 +1180,6 @@
     await loadPrefs();             // 自定义高亮色 / 显示译文开关：随账号存在服务端
     renderHmenuSwatches();
     try {
-      let refsData = null;
       // 阅读进度先到：它决定首屏从哪一页开始（上次停在哪一页），之后只取那一段页的
       // 版式数据（逐页加载的第一批，见上面《逐页加载》）。不再是“等整篇 doc.json”。
       META = await api("/api/doc/" + docId + "/progress");

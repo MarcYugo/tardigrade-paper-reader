@@ -101,6 +101,22 @@ ACCOUNT_KEY_COLLECTION = os.getenv("ACCOUNT_KEY_COLLECTION") or "transfer_keys"
 USER_COLLECTION = os.getenv("USER_COLLECTION") or "users"
 GATEWAY_META_COLLECTION = os.getenv("GATEWAY_META_COLLECTION") or "agent_gateway_meta"
 
+# 库里只存摘要：`keys[].key_hash = digest(key)`，明文只在签发响应里出现一次。
+# ⚠️ 这个 pepper 必须与应用侧（paper-trans-to-html 的 TRANSFER_KEY_PEPPER）**完全相同**，
+#    否则两算出的摘要不一致，所有账号 key 都会被判为无效。留空 = 直接用 SHA-256。
+TRANSFER_KEY_PEPPER = os.getenv("TRANSFER_KEY_PEPPER") or ""
+
+# 过渡期兼容：库里还留着明文 `keys[].key` 的老记录要不要认？
+# 默认 1 只在“迁移还没跑完”时有意义；跑完 `python -m app.core.migrate` 后建议置 0。
+ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT = (
+    os.getenv("ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT") or "1").lower() in (
+    "1", "true", "yes", "on")
+
+# 命中老记录时顺手把这条转成摘要（懒迁移）：用过一次的 key 就不再以明文留在库里。
+ACCOUNT_KEY_MIGRATE_ON_USE = (
+    os.getenv("ACCOUNT_KEY_MIGRATE_ON_USE") or "1").lower() in (
+    "1", "true", "yes", "on")
+
 # 是否强制每个请求都必须带**账号** transfer key（默认 1 = 只能用它通信）。
 # 置 0 只给本地调试：缺 key 时退回旧行为（owner 由 reader 自己推断）。
 ACCOUNT_KEY_REQUIRED = (os.getenv("ACCOUNT_KEY_REQUIRED") or "1").lower() in (
@@ -121,6 +137,24 @@ STAMP_WINDOW = int(os.getenv("STAMP_WINDOW") or REQUEST_TTL)
 # reader 回包是否必须带签名（`sig = HMAC(stamp_secret, reply|rid|kind|owner|sha256(data))`）。
 # 默认 1：拦住“能写 Redis 就能伪造回包”这条路；兼容旧 reader 时可置 0（不推荐）。
 REQUIRE_READER_SIG = (os.getenv("REQUIRE_READER_SIG") or "1").lower() in (
+    "1", "true", "yes", "on")
+
+# ---------------- 传输层 TLS（1.3-only + 后量子混合组） ----------------
+# TLS_ENABLED 留空 = 自动：给了 TLS_CERTFILE + TLS_KEYFILE 就启用，否则明文 HTTP。
+# 显式写 1 / 0 则以显式值为准（1 但缺证书会拒绝启动，避免“以为开了其实没开”）。
+TLS_ENABLED_RAW = os.getenv("TLS_ENABLED")
+TLS_CERTFILE = os.getenv("TLS_CERTFILE") or ""
+TLS_KEYFILE = os.getenv("TLS_KEYFILE") or ""
+TLS_KEY_PASSWORD = os.getenv("TLS_KEY_PASSWORD") or ""
+# 最低协议版本：TLSv1_3（默认，且同时封顶到 1.3）或 TLSv1_2（仅为兼容老客户端）
+TLS_MIN_VERSION = os.getenv("TLS_MIN_VERSION") or "TLSv1_3"
+# 1 = 运行环境不能协商 X25519MLKEM768 时**拒绝启动**（生产建议 1，绝不静默降级）。
+TLS_REQUIRE_PQ = (os.getenv("TLS_REQUIRE_PQ") or "0").lower() in (
+    "1", "true", "yes", "on")
+# 逃生阀：用 oqs-provider / nginx 等外部方案提供混合组时，Python 侧看不到版本号，
+# 显式置 1 表示“我确知这条链路上有 ML-KEM”，跳过版本自检。
+TLS_PQ_ASSUME_SUPPORTED = (
+    os.getenv("TLS_PQ_ASSUME_SUPPORTED") or "0").lower() in (
     "1", "true", "yes", "on")
 
 # ---------------- 意图白名单 ----------------

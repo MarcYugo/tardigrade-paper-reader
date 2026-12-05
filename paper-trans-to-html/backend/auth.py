@@ -23,7 +23,8 @@
 **transfer key**（「转交 Key」）：账号在导出弹窗里生成的一次性可见令牌，
 其他 Agent 拿着它（`Authorization: Bearer <key>`）就能读取**该账号**的论文阅读数据，
 不需要账号口令、也不占用登录会话。库里按账号存：`_id = 用户名(小写)`，
-`keys = [{id, name, key, created_at, last_used_at, uses}]`。
+`keys = [{id, name, key_hash, key_masked, created_at, last_used_at, uses}]`；
+**库里只有摘要**（`keydigest.py`），明文只在签发响应里出现一次，事后无法再查看。
 
 只做单机自用场景的“够用”安全：口令加盐哈希 + HttpOnly/SameSite=Lax Cookie +
 登录限流；不含找回密码、邮箱验证、多角色权限（账号一律等同管理员）。
@@ -38,6 +39,8 @@ import secrets
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from . import keydigest
 
 SESSION_COOKIE = "ptsid"          # 会话 Cookie 名
 SESSION_DAYS = 14                 # 会话有效期(天)
@@ -227,25 +230,38 @@ class JsonAuthBackend:
 
     def transfer_find(self, token: str) -> dict | None:
         token = (token or "").strip()
-        if not token:
+        digest = keydigest.key_digest(token)
+        if not digest:
             return None
         with self._lock:
             for key, doc in self._transfer.items():
                 for rec in doc.get("keys") or []:
-                    if rec.get("key") == token:
-                        out = dict(rec)
-                        out["username"] = doc.get("username") or key
-                        return out
+                    if rec.get("key_hash") == digest:
+                        return self._transfer_hit(rec, doc, key)
+                    if rec.get("key") == token:      # 过渡期：早期明文记录
+                        rec["key_hash"] = digest
+                        rec["key_masked"] = keydigest.key_masked(token)
+                        rec.pop("key", None)
+                        _write_json(self.transfer_file, self._transfer)
+                        return self._transfer_hit(rec, doc, key)
         return None
+
+    @staticmethod
+    def _transfer_hit(rec: dict, doc: dict, key: str) -> dict:
+        """命中记录 → 返回给上层；永远不带明文 key 字段。"""
+        out = {k: v for k, v in rec.items() if k != "key"}
+        out["username"] = doc.get("username") or key
+        return out
 
     def transfer_touch(self, token: str) -> None:
         token = (token or "").strip()
-        if not token:
+        digest = keydigest.key_digest(token)
+        if not digest:
             return
         with self._lock:
             for doc in self._transfer.values():
                 for rec in doc.get("keys") or []:
-                    if rec.get("key") == token:
+                    if rec.get("key_hash") == digest or rec.get("key") == token:
                         rec["uses"] = int(rec.get("uses") or 0) + 1
                         rec["last_used_at"] = _now_iso()
                         _write_json(self.transfer_file, self._transfer)
@@ -338,27 +354,31 @@ class AuthStore:
 
     # ================= transfer key（给其它 Agent 读取本账号论文数据） =================
     # 设计：**每个账号一行**（`_id` = 用户名小写），`keys` 是该账号下的多把 key。
-    # 明文 Key 存在库里（与 `users.prefs.llm.api_key` 同级别），因为所有者要能随时复制；
-    # 校验只认「库里存在 + 账号还在」，删除即立刻失效。
+    # 库里只存 `key_hash = digest(key)`（见 `keydigest.py`）：验证只需要“判断相等”，
+    # 不需要“还原原文”，与存口令摘要同理；拖库只能拿到 64 位十六进制。
+    # 明文只在 `create_transfer_key()` 的返回里出现一次，之后服务端无从还原。
     def list_transfer_keys(self, username: str) -> list[dict]:
         """某个账号名下的全部 transfer key（含完整 Key，只给所有者本人看）。"""
         return self.backend.transfer_list(username)
 
     def create_transfer_key(self, username: str, name: str = "") -> dict:
-        """给账号新签一把 transfer key，返回刚建的那条 `{id, name, key, ...}`。"""
+        """给账号新签一把 transfer key；返回里带**明文 key**（仅此一次）。"""
         keys = self.backend.transfer_list(username)
         if len(keys) >= TRANSFER_MAX:
             raise AuthError(f"每个账号最多 {TRANSFER_MAX} 把 transfer key，请先删掉不用的")
+        plain = TRANSFER_PREFIX + secrets.token_urlsafe(32)
         rec = {
             "id": secrets.token_hex(6),
             "name": " ".join(str(name or "").split())[:TRANSFER_NAME_MAX],
-            "key": TRANSFER_PREFIX + secrets.token_urlsafe(32),
+            "key_hash": keydigest.key_digest(plain),
+            "key_masked": keydigest.key_masked(plain),
             "created_at": _now_iso(),
             "last_used_at": None,
             "uses": 0,
         }
         self.backend.transfer_add(username, rec)
-        return rec
+        # 明文不落库：只附着在这次响应上
+        return {**rec, "key": plain}
 
     def delete_transfer_key(self, username: str, key_id: str) -> bool:
         """吊销一把 key（按 `id` 定位）；不存在返回 False。"""

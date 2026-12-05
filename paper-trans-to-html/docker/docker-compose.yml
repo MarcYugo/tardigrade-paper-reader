@@ -80,7 +80,7 @@ services:
       # （unlimited_ocr_online_api_key / unlimited_ocr_online_secret_key）；这里可覆盖
       UNLIMITED_OCR_ONLINE_API_KEY: ${UNLIMITED_OCR_ONLINE_API_KEY:-}
       UNLIMITED_OCR_ONLINE_SECRET_KEY: ${UNLIMITED_OCR_ONLINE_SECRET_KEY:-}
-      
+
       # ---- PDF 解析后端（OCR）----
       # ⚠️ 默认**留空**（不注入环境变量）= 用网页「⚙ 设置 → 存储 / OCR」里保存的值。
       #    以前这里硬编码成 `${PDF_PARSER_BACKEND:-auto}`，容器里永远存在这个变量，

@@ -48,7 +48,7 @@ flowchart TB
     end
 
     subgraph DATA["③ 数据面（持久化）"]
-        M1[("paper.transfer_keys<br/>账号 → keys 数组（明文）")]
+        M1[("paper.transfer_keys<br/>账号 → keys 数组（只存摘要）")]
         M2[("paper.users<br/>账号是否仍存在")]
         M3[("agent_gateway_meta<br/>盖章密钥")]
         R1[("outside-in-raw / outside-in-stream<br/>只含 owner + auth，无明文 key")]
@@ -246,7 +246,15 @@ python run_service.py     # 默认 mongodb://paper:paper123@127.0.0.1:27017/pape
 | `ACCOUNT_KEY_REQUIRED` | `1` | 每个请求都必须带账号 transfer key（`ptk_…`）；置 0 只给本地调试 |
 | `ALLOW_ENV_TRANSFER_KEYS` | `0` | 是否还接受/签发旧的 `tk:v2`（pepper 摘要、与账号无关）；默认关闭 |
 | `ACCOUNT_KEY_PREFIX` | `ptk_` | 账号 key 前缀 |
-| `ACCOUNT_KEY_COLLECTION` | `transfer_keys` | 应用那套「转交 Key」集合（`_id` = 用户名小写，`keys[]` 里是明文 key） |
+| `ACCOUNT_KEY_COLLECTION` | `transfer_keys` | 应用那套「转交 Key」集合（`_id` = 用户名小写，`keys[]` 里只有摘要 `key_hash`） |
+| `TRANSFER_KEY_PEPPER` | 空 | 摘要 pepper（空=裸 SHA-256）；**必须与应用侧同名变量完全一致** |
+| `ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT` | `1` | 过渡期是否还认库里残留的明文 `keys.key`；迁移完建议改 0 |
+| `ACCOUNT_KEY_MIGRATE_ON_USE` | `1` | 命中者旧明文记录时随手改写成摘要 |
+| `TLS_ENABLED` | 自动 | 留空=配置了 `TLS_CERTFILE`+`TLS_KEYFILE` 就尝试开（文件缺失则**拒绝启动**，不静默降级成明文）；只想明文调试请显式 `0` |
+| `TLS_CERTFILE` / `TLS_KEYFILE` | 空（compose 默认 `/run/certs/server.{crt,key}`） | 服务端证书链 / 私钥；`TLS_KEY_PASSWORD` 可选。compose 把 `./certs` 只读挂到 `/run/certs`，**目录为空会起不来**，先跑 `./deploy/gen_dev_cert.sh` |
+| `TLS_MIN_VERSION` | `TLSv1_3` | `TLSv1_3` 会同时封顶到 1.3（不接受降级） |
+| `TLS_REQUIRE_PQ` | `0` | 1 = 不能协商 `X25519MLKEM768` 就拒绝启动（生产建议开） |
+| `TLS_PQ_ASSUME_SUPPORTED` | `0` | 由 nginx/Caddy 等外部方案提供混合组时置 1，跳过版本自检 |
 | `USER_COLLECTION` | `users` | 用来确认账号没被注销 |
 | `GATEWAY_META_COLLECTION` | `agent_gateway_meta` | 盖章密钥的持久化位置（自动生成，勿删） |
 | `AUTH_STAMP_SECRET` | 空 | 显式指定盖章密钥；为空则用 Mongo 里那份（跨重启稳定，不依赖启动环境变量） |
@@ -256,13 +264,66 @@ python run_service.py     # 默认 mongodb://paper:paper123@127.0.0.1:27017/pape
 自检：
 
 ```bash
-python tests/test_account_key.py                       # 账号 key + 盖章（不依赖 Mongo/Redis）
-python tests/test_mongo_e2e.py --strict-pepper         # 旧的 tk:v2 链路（需 ALLOW_ENV_TRANSFER_KEYS=1）
+python tests/test_account_key.py          # 账号 key + 盖章（不依赖 Mongo/Redis）
+python tests/test_tls_and_digest.py       # TLS 1.3-only / 摘要口径（现场生成证书）
+python tests/test_mongo_e2e.py --strict-pepper   # 旧的 tk:v2 链路（需 ALLOW_ENV_TRANSFER_KEYS=1）
 ```
 
-账号 key 由应用写在 `paper.transfer_keys`（一个账号一行，`keys[]` 里是明文，所有者可复制）；
+账号 key 由应用写在 `paper.transfer_keys`（一个账号一行），`keys[]` 里**只有摘要**
+`key_hash = digest(key)`，明文只在应用签发响应里出现一次，服务端事后无法还原。
+库里的旧明文记录可在过渡期兼容（`ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT=1`），命中即懒迁移；
+一次性收敛用：
+
+```bash
+python -m app.core.migrate --dry-run     # 先看要改多少条
+python -m app.core.migrate               # 真正改写（幂等）
+# 确认无客户端还在用旧 key 后：ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT=0 并重启
+```
+
+`TRANSFER_KEY_PEPPER` 必须与 `paper-trans-to-html` 的同一个变量**逐字相同**：两边摘要
+对不上，所有账号 key 都会被判无效（两边都没设则为裸 SHA-256，也能正常工作）。
 旧的 `tk:v2` 在 `paper.agent_transfer_keys`（只存 HMAC 摘要），默认不再使用。
 不依赖 Mongo 时可设 `MONGO_URL=memory://`（进程内存，仅调试）。
+
+### 传输层：TLS 1.3 + 后量子混合组（X25519MLKEM768）
+
+服务自己终止 TLS（不依赖反向代理），启动时强制 `TLSv1.3` 并打印实际能力：
+
+```text
+[info] TLS 已启用：TLSv1.3-only · ALPN http/1.1 · 证书 /run/certs/server.crt
+[ok]   混合密钥交换可用：X25519MLKEM768（OpenSSL >= 3.5 默认首选组）
+[ok]   自检握手：TLSv1.3 / TLS_AES_256_GCM_SHA384 / alpn=http/1.1
+```
+
+**关键前提**：混合组由 OpenSSL 的默认组列表提供，Python 的 `ssl` 模块没有设置
+group 的接口（`set_ecdh_curve` 只认 NID，且会收窄组列表）。因此镜像已改为
+`python:3.12-slim-trixie`（Debian 13 → OpenSSL 3.5）。若运行在 OpenSSL 3.0/3.1
+（如 bookworm），只能协商经典组，启动日志会明确警告。
+
+生成开发用自签名证书（容器内已装 `openssl`；本机有 `openssl` 时也可直接跑\n`./deploy/gen_dev_cert.sh`）：
+
+```bash
+mkdir -p certs
+docker compose run --rm --entrypoint openssl agent-comm \
+  req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+  -keyout /run/certs/server.key -out /run/certs/server.crt \
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+```
+
+验证协商结果（`3.5+` 才可能看到 ML-KEM）：
+
+```bash
+docker compose exec agent-comm openssl s_client \
+  -connect 127.0.0.1:8090 -groups X25519MLKEM768 -tls1_3 </dev/null \
+  | grep -E "Protocol|Cipher|Negotiated TLS1.3 group"
+```
+
+只想允许混合组（不回落到纯 X25519）：把 `deploy/openssl-pq.cnf` 挂进容器并设
+`OPENSSL_CONF=/app/deploy/openssl-pq.cnf`。生产建议同时打开 `TLS_REQUIRE_PQ=1`，
+让“环境不支持”变成启动失败，而不是静默降级。
+
+客户端（`sdk/client.py`）把 `base_url` 写成 `https://…`，自签名证书传
+`ca_file="certs/server.crt"`（或 `verify=<CA 路径>`）。
 
 客户端见 `sdk/client.py`，给科研 agent 的工具说明见 `sdk/skill.md`。
 

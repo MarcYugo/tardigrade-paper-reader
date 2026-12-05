@@ -38,11 +38,11 @@ _MIN_RATIO, _MAX_RATIO = 1.0, 2.2
 
 def _refresh(doc: dict, pdf_path: Path) -> dict:
     """就地刷新 `pages[].texts[].size / line_h`，返回统计。"""
-    import fitz
+    import pymupdf
 
     stats = {"pages": 0, "blocks": 0, "updated": 0, "no_text_layer": 0,
              "samples": []}
-    pdf = fitz.open(str(pdf_path))
+    pdf = pymupdf.open(str(pdf_path))
     try:
         for pi, pg in enumerate(doc.get("pages") or []):
             if pi >= pdf.page_count:

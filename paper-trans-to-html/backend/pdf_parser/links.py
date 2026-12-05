@@ -34,7 +34,7 @@ __all__ = ["collect_links"]
 
 
 def _rect4(rect) -> list | None:
-    """fitz.Rect → `[x0, y0, x1, y1]`（pt，两位小数）；空矩形返回 None。"""
+    """pymupdf.Rect → `[x0, y0, x1, y1]`（pt，两位小数）；空矩形返回 None。"""
     try:
         x0, y0, x1, y1 = float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)
     except Exception:
@@ -51,12 +51,15 @@ def collect_links(pdf_path: str | Path) -> dict:
     的 DOI/arXiv 外链）；`LINK_NAMED` 若被解析成 goto 也算 goto，未解析的跳过。
     """
     try:
-        import fitz
-    except ImportError:              # 解析器本身就依赖 PyMuPDF，理论上到不了这里
-        return {}
+        import pymupdf
+    except ImportError:              # 兼容 PyMuPDF < 1.24（那时只有 fitz 这个名字）
+        try:
+            import fitz as pymupdf
+        except ImportError:          # 解析器本身就依赖 PyMuPDF，理论上到不了这里
+            return {}
     out: dict = {}
     try:
-        doc = fitz.open(str(pdf_path))
+        doc = pymupdf.open(str(pdf_path))
     except Exception as exc:
         log.warning("链接注释采集：打不开 %s（%s）", pdf_path, exc)
         return {}
@@ -73,7 +76,7 @@ def collect_links(pdf_path: str | Path) -> dict:
                 rect = _rect4(lk.get("from")) if lk.get("from") is not None else None
                 if rect is None:
                     continue
-                if kind == fitz.LINK_GOTO:
+                if kind == pymupdf.LINK_GOTO:
                     tp = lk.get("page")
                     if not isinstance(tp, int) or not (0 <= tp < n):
                         continue
@@ -87,7 +90,7 @@ def collect_links(pdf_path: str | Path) -> dict:
                         except Exception:
                             pass
                     got.append(item)
-                elif kind == fitz.LINK_URI:
+                elif kind == pymupdf.LINK_URI:
                     uri = str(lk.get("uri") or "").strip()
                     if uri:
                         got.append({"kind": "uri", "rect": rect, "uri": uri[:500]})

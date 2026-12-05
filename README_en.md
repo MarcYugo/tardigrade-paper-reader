@@ -21,8 +21,10 @@
     "textColor": "#26333f",
     "cScale0": "#e5eef8",
     "cScale1": "#f7eee7",
+    "cScale2": "#e5eef8",
     "cScaleLabel0": "#26333f",
-    "cScaleLabel1": "#3b302a"
+    "cScaleLabel1": "#3b302a",
+    "cScaleLabel2": "#26333f"
   },
   "themeCSS": ".timeline text { fill: #26333f !important; font-size: 14px !important; font-weight: 500 !important; line-height: 1.5 !important; } .timeline .section-title, .timeline text.sectionTitle, .timeline .section { fill: currentColor !important; opacity: 0.65 !important; font-weight: 600 !important; } .timeline-node circle { fill: #eef4fa !important; stroke: #bcd1e6 !important; } .timeline-node line, .timeline .lineWrapper line { stroke: currentColor !important; opacity: 0.25 !important; } .timeline-title, .timeline text.timeline-title, text.timeline-title, .chartTitleText, .flowchartTitleText, text.title { fill: currentColor !important; font-size: 17px !important; font-weight: 600 !important; }"
 }}%%
@@ -63,6 +65,13 @@ timeline
               : Mechanical export + Agent export
               : Zoom transition animations
         11/28 : Agent communication module
+    section 2026-12
+        12/5 : Upgrade communication transport to TLS 1.3
+             : Integrate hybrid key exchange
+             : Store transfer key digests instead of raw keys
+             : Add reference verification dialog
+             : Add drag resizing to the assisted-reading dialog
+             : Fix capsule-card animations
 ```
 
 <details>
@@ -104,6 +113,8 @@ timeline
 
 11. [26/11/28] Added the Agent communication module.
 
+12. [26/12/5] Changed the communication module transport to TLS 1.3 with hybrid key exchange; changed transfer-key storage to digest-based storage, storing hashed keys; added the reference verification dialog; added drag resizing to the assisted-reading dialog; and fixed capsule-card animations.
+
 </details>
 
 ## Architecture
@@ -123,7 +134,7 @@ flowchart TB
     end
 
     subgraph AG["⑤ Agent runtime · backend/agents"]
-        AG1["Runtime agent.py<br/>tool loop · history hygiene"]
+        AG1["Runtime agent.py<br/>tool loop · conversation-history cleanup"]
         AG2["LLM access llm.py<br/>streaming · tool_calls · three profiles"]
         AG3["Skill · Assisted reading<br/>write digest cards · locate page / notes"]
         AG4["Skill · Note export<br/>verify references · generate report"]
@@ -140,7 +151,7 @@ flowchart TB
             P3["Unlimited-OCR<br/>:9010 / official API"]
         end
         subgraph CAP["③ Capability layer · domain modules"]
-            C1["Parsing facade pdf_parser<br/>unified contract parse_pdf"]
+            C1["Unified PDF parsing entry point pdf_parser<br/>unified contract parse_pdf"]
             C2["Document assembly converter<br/>documents + figures"]
             C3["Citation mapping pdf_refs<br/>three strategies · fully local"]
             C4["Translation translate<br/>batch · cache · fallback"]
@@ -163,8 +174,10 @@ flowchart TB
         end
     end
 
-    subgraph INFRA["⑦ External services · sandbox / comm module / database"]
+    subgraph INFRA["⑦ External services · parsing services / sandbox / comm module / database"]
         I4["LLM services<br/>DeepSeek · OpenAI · Ollama"]
+        I6["Surya 2 service<br/>surya_doc_parse_service"]
+        I7["Unlimited-OCR service<br/>unlimited_ocr_service · official API"]
         I1["draw-sandbox :8090<br/>drawing sandbox"]
         I2["agent_comm_service<br/>Redis Streams · comm gateway"]
         I5["Academic search<br/>OpenAlex · Semantic Scholar"]
@@ -218,6 +231,8 @@ flowchart TB
 
     %% ── External services ──
     AG2 -.->|"chat"| I4
+    P2 -.->|"call"| I6
+    P3 -.->|"call"| I7
     AG5 -.->|"drawing code"| I1
     AG6 -.->|"consume / reply"| I2
     C6 -.->|"reference check"| I5
@@ -244,7 +259,7 @@ flowchart TB
     class A1,A2,A3 appN;
     class S1,S2,S3 stoN;
     class P1,P2,P3 chN;
-    class I4,I1,I2,I5 infN;
+    class I4,I6,I7,I1,I2,I5 infN;
     class I3 dbN;
 
     style FE fill:#fbfcfe,stroke:#dfe6ee,stroke-width:1.4px,color:#33475b

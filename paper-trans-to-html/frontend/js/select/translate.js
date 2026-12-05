@@ -166,13 +166,16 @@ window.R2Trans = function (env) {
       else toast("本页没有需要翻译的英文段落");
     } catch (err) { showNotice("翻译失败：" + err.message, true); }
   });
-  $("btnAllTrans").addEventListener("click", runAllTrans);
+  /* 顶栏的「翻译全文」按钮已换成「📚 文献核验」：没有这个按钮时别绑事件，
+     runAllTrans 仍然对外导出（AI 面板/其它入口可以调用）。 */
+  const allTransBtn = $("btnAllTrans");
+  if (allTransBtn) allTransBtn.addEventListener("click", runAllTrans);
   async function runAllTrans() {
     if (busy) return;
     busy = true; cancelAll = false;
     env.enterParaTransMode();                       // 与“所选句译文”互斥
     const btn = $("btnAllTrans");
-    btn.disabled = true;
+    if (btn) btn.disabled = true;
     const prog = $("transProgress"), bar = $("tpBar"), txt = $("tpText");
     prog.hidden = false;
     // 逐页加载：“全文翻译”要按**整篇**收集段落，所以先把还没建出来的页补齐
@@ -192,7 +195,7 @@ window.R2Trans = function (env) {
       if (it.kind === "blk" && !env.zh[it.id] && !env.noZh.has(it.id) && it.text.trim().length > 1)
         all.push(it);
     }));
-    if (!all.length) { toast("全部段落均已翻译"); prog.hidden = true; btn.disabled = false; busy = false; return; }
+    if (!all.length) { toast("全部段落均已翻译"); prog.hidden = true; if (btn) btn.disabled = false; busy = false; return; }
     const total = all.length;
     let doneN = 0, failedN = 0;
     try {
@@ -226,7 +229,7 @@ window.R2Trans = function (env) {
     } catch (err) {
       showNotice("翻译失败：" + err.message + "（可能未配置翻译服务或余额不足）", true);
     } finally {
-      prog.hidden = true; btn.disabled = false; busy = false;
+      prog.hidden = true; if (btn) btn.disabled = false; busy = false;
     }
   }
   $("tpCancel").addEventListener("click", () => { cancelAll = true; });

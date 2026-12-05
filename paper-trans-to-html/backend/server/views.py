@@ -3,8 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .. import auth as auth_mod, records
-from ..settings import mask_key
+from .. import auth as auth_mod, keydigest, records
 from . import runtime
 
 
@@ -32,15 +31,22 @@ def doc_view(rec: dict, me: str) -> dict:
 
 
 def transfer_view(username: str) -> dict:
-    """给前端/接口用的 key 列表（含完整 Key —— 只有所有者本人能看到，方便随时复制）。"""
+    """给前端/接口用的 key 列表。
+
+    新记录库里只有 `key_hash`：完整 Key 只在**生成时的响应**里出现过一次，
+    服务端事后无从还原，所以这里 `key` 恒为空、`key_available=False`；
+    老记录（库里仍是明文）在迁移前还能正常显示，`key_available=True`。
+    """
     rows = []
     for k in runtime.auth.list_transfer_keys(username):
         raw = str(k.get("key") or "")
+        muted = str(k.get("key_masked") or "") or (keydigest.key_masked(raw) if raw else "")
         rows.append({
             "id": k.get("id") or "",
             "name": k.get("name") or "",
             "key": raw,
-            "key_masked": mask_key(raw),
+            "key_masked": muted,
+            "key_available": bool(raw),
             "created_at": k.get("created_at"),
             "last_used_at": k.get("last_used_at"),
             "uses": int(k.get("uses") or 0),

@@ -1,0 +1,27 @@
+# 让 OpenSSL 在“组列表”这一层就限死后量子混合密钥交换。
+#
+# 为什么需要这个文件：Python 的 ssl 模块没有暴露 group 配置接口，
+# `set_ecdh_curve()` 只能按 NID 设单个经典组（且反而会收窄组列表），
+# 混合组 X25519MLKEM768 没有 NID，代码里根本设不进去。
+# OpenSSL 3.5 的默认组列表已把 X25519MLKEM768 放在首位；本文件用于**强制只要它**。
+#
+# 用法（必须在进程启动前设置，OpenSSL 在库初始化时读取）：
+#     OPENSSL_CONF=/app/deploy/openssl-pq.cnf
+#
+# 验证：
+#     openssl s_client -connect 127.0.0.1:8090 -groups X25519MLKEM768 -tls1_3
+#     期望输出含 "Negotiated TLS1.3 group: X25519MLKEM768"
+#
+# 过渡期（还要兼容不支持 ML-KEM 的老客户端）把下面 Groups 换成：
+#     Groups = X25519MLKEM768:X25519
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1.3
+Groups = X25519MLKEM768

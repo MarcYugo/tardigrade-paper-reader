@@ -14,7 +14,7 @@
 | `translations` | `doc_id\\|译文缓存键` | 译文缓存，一条一段；键 = 「目标语言 + 文本」的哈希（见 `translate.cache_key`），所以同一段文的不同语言译文并存、互不覆盖 |
 | `images.files` / `images.chunks` | `"<doc_id>/<fname>"` | **插图本体**（GridFS 桶）：解析出来的 PNG 也进库，服务重启/换容器/换机器都不会再丢图 |
 | `users` | 用户名(小写) | 账号，口令为 PBKDF2 加盐哈希 |
-| `transfer_keys` | 用户名(小写) | **转交 Key**：`keys = [{id, name, key, created_at, last_used_at, uses}]`，一个账号一把或多把；其它 Agent 持 key（`Authorization: Bearer`）读取该账号论文数据 |
+| `transfer_keys` | 用户名(小写) | **转交 Key**：`keys = [{id, name, key_hash, key_masked, created_at, last_used_at, uses}]`，一个账号一把或多把；库里**只存摘要**（无明文，见 `keydigest.py`），其它 Agent 持 key（`Authorization: Bearer`）读取该账号论文数据 |
 | `sessions` | 会话 token | 登录会话，带 TTL 索引自动过期 |
 | `settings` | `"llm"` | LLM 服务配置（对应原来的 llm.json） |
 
@@ -39,10 +39,42 @@ from pathlib import Path
 
 import gridfs
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
+from . import keydigest
 from .db import mongo as default_mongo
 from .records import reading_of
+
+#: “同一 key 模式、不同索引名”时 MongoDB 返回的错误码：
+#: 85 = IndexOptionsConflict，86 = IndexKeySpecsConflict
+_INDEX_CONFLICT_CODES = (85, 86)
+
+
+def _ensure_index(collection, keys, **kwargs) -> None:
+    """建索引；已存在**同一 key 模式**（哪怕名字不同）的索引时直接放行。
+
+    `transfer_keys` 是应用与网关（`agent_comm_service/app/core/accounts.py`）共用的
+    集合：网关显式用 `name="keys_key_hash"` 建索引，应用早期版本用的是 MongoDB
+    自动命名（`keys.key_hash_1`）。同一 key 模式换个名字再建，MongoDB 会报
+    code 85（IndexOptionsConflict），直接抛出去会让**整个服务起不来**——索引只影响
+    查询速度，已有等价索引就该当作成功。
+    """
+    try:
+        collection.create_index(keys, **kwargs)
+        return
+    except OperationFailure as exc:
+        if exc.code not in _INDEX_CONFLICT_CODES:
+            raise
+        conflict = exc
+    if isinstance(keys, str):
+        wanted = [(keys, 1)]
+    else:
+        wanted = [(field, direction) for field, direction in keys]
+    for info in collection.index_information().values():
+        existing = [(field, direction) for field, direction in (info.get("key") or [])]
+        if existing == wanted:
+            return
+    raise conflict
 
 
 def _now() -> str:
@@ -85,6 +117,8 @@ class MongoStore:
         self.seltrans = db["seltrans"]
         # 参考文献核验缓存：一次联网核验、之后导出直接复用（_id = doc_id）
         self.refcheck = db["refcheck"]
+        # 参考文献核验结果（阅读页卡片用：链接 / 信任程度 / 三态状态，_id = doc_id）
+        self.refverify = db["refverify"]
         # 插图：GridFS 桶（images.files + images.chunks），_id = "<doc_id>/<fname>"
         self.fs = gridfs.GridFS(db, self.IMG_BUCKET)
         self.img_files = db[self.IMG_BUCKET + ".files"]
@@ -222,6 +256,7 @@ class MongoStore:
         self.translations.delete_many({"doc": doc_id})
         self.seltrans.delete_many({"doc": doc_id})
         self.refcheck.delete_one({"_id": doc_id})
+        self.refverify.delete_one({"_id": doc_id})
         with self._lock:
             self._doc_cache.pop(doc_id, None)
         self.delete_images(doc_id)          # 插图在 GridFS，别漏删
@@ -291,6 +326,22 @@ class MongoStore:
 
     def delete_refcheck(self, doc_id: str) -> None:
         self.refcheck.delete_one({"_id": doc_id})
+
+    # ---------------- 参考文献核验结果 ----------------
+    # 与 refcheck（导出侧的核验缓存）分开存：这里是阅读页卡片直接用的
+    # 「链接 + 信任程度 + 三态状态」，按条目原文指纹逐条对齐（见 ref_verify.py）。
+    def get_refverify(self, doc_id: str) -> dict | None:
+        row = self.refverify.find_one({"_id": doc_id})
+        data = (row or {}).get("data")
+        return data if isinstance(data, dict) else None
+
+    def set_refverify(self, doc_id: str, data: dict) -> None:
+        self.refverify.replace_one(
+            {"_id": doc_id},
+            {"data": data, "at": _now()}, upsert=True)
+
+    def delete_refverify(self, doc_id: str) -> None:
+        self.refverify.delete_one({"_id": doc_id})
 
     # ---------------- 标注与笔记 ----------------
     def get_annotations(self, doc_id: str) -> dict:
@@ -454,11 +505,16 @@ class MongoAuthBackend:
         self.users = db["users"]
         self.sessions = db["sessions"]
         # transfer key：与账号集合同一时间建好（create_index 会让空集合也真实存在），
-        # 文档结构：{_id: 用户名(小写), username, keys: [{id, name, key, created_at,
-        #            last_used_at, uses}]} —— 一个账号一行，多把 key 存在 keys 数组里。
+        # 文档结构：{_id: 用户名(小写), username, keys: [{id, name, key_hash,
+        #            key_masked, created_at, last_used_at, uses}]} —— 只存摘要，不存明文。
         self.transfer = db["transfer_keys"]
         self.users.create_index([("username", 1)])
-        self.transfer.create_index([("keys.key", 1)])
+        # 索引名与网关（agent_comm_service）显式建的那条**保持一致**：同一 key 模式
+        # 用不同名字再建会抛 code 85，老库里两种命名都可能存在，所以用 _ensure_index
+        _ensure_index(self.transfer,
+                      [(f"keys.{keydigest.KEY_HASH_FIELD}", 1)], name="keys_key_hash")
+        # 旧索引保留：过渡期还要按明文 `keys.key` 查老记录（命中后懒迁移成摘要）
+        _ensure_index(self.transfer, [("keys.key", 1)])
         # TTL：会话按 expires_at 自动清理（代码里也会显式校验过期）
         try:
             self.sessions.create_index("expire_at", expireAfterSeconds=0)
@@ -506,22 +562,34 @@ class MongoAuthBackend:
 
     def transfer_find(self, token: str) -> dict | None:
         token = (token or "").strip()
-        if not token:
+        digest = keydigest.key_digest(token)
+        if not digest:
             return None
-        doc = self.transfer.find_one({"keys.key": token}, {"username": 1, "keys.$": 1})
+        doc = self.transfer.find_one({f"keys.{keydigest.KEY_HASH_FIELD}": digest},
+                                     {"username": 1, "keys.$": 1})
         if not doc:
-            return None
-        one = (doc.get("keys") or [{}])[0]
-        out = dict(one)
-        out["username"] = doc.get("username") or doc.get("_id") or ""
-        return out
+            # 过渡期：库里还有早期明文记录。命中后立刻就地改写成摘要。
+            doc = self.transfer.find_one({"keys.key": token}, {"username": 1, "keys.$": 1})
+            if not doc:
+                return None
+            self.transfer.update_one(
+                {"_id": doc["_id"], "keys.key": token},
+                {"$set": {"keys.$[k].key_hash": digest,
+                          "keys.$[k].key_masked": keydigest.key_masked(token)},
+                 "$unset": {"keys.$[k].key": ""}},
+                array_filters=[{"k.key": token}],
+            )
+        one = {k: v for k, v in (doc.get("keys") or [{}])[0].items() if k != "key"}
+        one["username"] = doc.get("username") or doc.get("_id") or ""
+        return one
 
     def transfer_touch(self, token: str) -> None:
         token = (token or "").strip()
-        if not token:
+        digest = keydigest.key_digest(token)
+        if not digest:
             return
         self.transfer.update_one(
-            {"keys.key": token},
+            {"$or": [{f"keys.{keydigest.KEY_HASH_FIELD}": digest}, {"keys.key": token}]},
             {"$inc": {"keys.$.uses": 1},
              "$set": {"keys.$.last_used_at": _now()}})
 

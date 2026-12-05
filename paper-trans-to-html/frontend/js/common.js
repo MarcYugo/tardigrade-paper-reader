@@ -967,13 +967,19 @@ function openNoteExportModal(docId) {
 
   /* ---- 转交 Key（transfer key）：给其它 Agent 读取本账号论文数据 ----
      与上面两个折叠面板同一套交互：展开才拉列表；生成/删除后服务端回整份列表，直接重绘。
-     Key 由服务端按账号存（MongoDB `transfer_keys` 集合），删除即立刻失效。 */
+     库里只存摘要（`key_hash`）：**明文只在生成响应里出现一次**，之后无法再次查看，
+     列表只能显示打码串；老记录迁移前仍可能带明文（`key_available=true`）。 */
   const transferBox = $("noTransfer");
   let transfer = null;
   const tkMsg = (node, msg) => { node.textContent = msg || ""; node.hidden = !msg; };
   const tkErr = msg => tkMsg($("tkErr"), msg);
   const tkOk = msg => tkMsg($("tkOk"), msg);
   const tkTime = v => String(v || "").replace("T", " ").slice(0, 19);
+  /* 一次性明文的**页面内存**缓存：id → 明文。
+     生成接口返回的列表里 `keys[].key` 恒为空（库里只存摘要），明文只在
+     `created.key` 里出现一次；不缓存的话，重绘（比如删了另一把 key）后
+     这一行的「显示 / 复制」会重新变灰。刷新页面即彻底消失，不会再回服务端要。 */
+  const tkPlain = new Map();
 
   async function tkCopy(text) {
     try {
@@ -996,9 +1002,16 @@ function openNoteExportModal(docId) {
 
   function tkRowHtml(k, isNew) {
     const muted = k.key_masked || "";
-    const raw = k.key || "";
+    const raw = k.key || tkPlain.get(k.id) || "";
+    const oneShot = !raw;                       // 摘要入库：明文已不可找回
     const meta = ["创建 " + (tkTime(k.created_at) || "—")];
     if (k.last_used_at) meta.push("最近使用 " + tkTime(k.last_used_at));
+    if (oneShot) meta.push("明文仅生成时可见");
+    const ops = oneShot
+      ? `<button class="btn" type="button" data-act="reveal" disabled title="明文只在生成时返回一次，无法再次查看">显示</button>
+         <button class="btn" type="button" data-act="copy" disabled title="明文只在生成时返回一次，无法再次复制">复制</button>`
+      : `<button class="btn" type="button" data-act="reveal" title="显示 / 隐藏完整 Key">显示</button>
+         <button class="btn" type="button" data-act="copy">复制</button>`;
     return `<div class="tk-row${isNew ? " new" : ""}" data-id="${esc(k.id)}">
       <div class="tk-main">
         <div class="tk-name">${esc(k.name || "未命名")}` +
@@ -1008,8 +1021,7 @@ function openNoteExportModal(docId) {
         <div class="tk-meta">${esc(meta.join(" · "))}</div>
       </div>
       <div class="tk-ops">
-        <button class="btn" type="button" data-act="reveal" title="显示 / 隐藏完整 Key">显示</button>
-        <button class="btn" type="button" data-act="copy">复制</button>
+        ${ops}
         <button class="btn danger" type="button" data-act="del">删除</button>
       </div>
     </div>`;
@@ -1021,13 +1033,17 @@ function openNoteExportModal(docId) {
     $("tkList").innerHTML = keys.length
       ? keys.map(k => tkRowHtml(k, k.id === newId)).join("")
       : `<div class="tk-empty">还没有 transfer key，点上面的「生成新 Key」。</div>`;
-    // 刚生成的那把默认展开明文，方便立刻复制
+    // 刚生成的那把默认展开明文，方便立刻复制（明文本地缓存，服务端不再返回）
     if (newId) {
       const row = $("tkList").querySelector('.tk-row[data-id="' + newId + '"]');
       const code = row && row.querySelector(".tk-key");
       const btn = row && row.querySelector('button[data-act="reveal"]');
-      if (code) { code.textContent = code.dataset.raw; code.dataset.hidden = ""; }
-      if (btn) btn.textContent = "隐藏";
+      if (code) {
+        code.dataset.raw = code.dataset.raw || tkPlain.get(newId) || "";
+        code.textContent = code.dataset.raw || code.dataset.masked || "";
+        code.dataset.hidden = "";
+      }
+      if (btn && code && code.dataset.raw) btn.textContent = "隐藏";
     }
     const origin = location.origin;
     $("tkApi").textContent =
@@ -1054,8 +1070,11 @@ function openNoteExportModal(docId) {
       const r = await api("/api/transfer-keys",
                           { method: "POST", json: { name: $("tkName").value.trim() } });
       $("tkName").value = "";
-      renderTransfer(r, (r.created || {}).id);
-      tkOk("✅ 已生成新 Key，请点列表里的「复制」保存好（关闭弹窗后仍可再次显示）。");
+      const created = r.created || {};
+      // 明文只在这一刻拿得到：先存进页面内存，再渲染（列表里那条本身没有明文）
+      if (created.id && created.key) tkPlain.set(created.id, created.key);
+      renderTransfer(r, created.id);
+      tkOk("✅ 已生成新 Key —— 明文只显示这一次，请立刻点「复制」保存；关闭后无法再查看。");
       toast("transfer key 已生成");
     } catch (e) { tkErr(e.message); } finally {
       btn.disabled = false; btn.textContent = "生成新 Key";
@@ -1085,6 +1104,7 @@ function openNoteExportModal(docId) {
       try {
         renderTransfer(await api("/api/transfer-keys/" + encodeURIComponent(row.dataset.id),
                                  { method: "DELETE" }));
+        tkPlain.delete(row.dataset.id);
         tkOk("已删除该 transfer key");
       } catch (err) {
         btn.disabled = false;
@@ -1356,6 +1376,22 @@ function anchorModalTop(m) {
   m.style.setProperty("--modal-top", top + "px");
   m.style.setProperty("--modal-maxh", Math.max(240, Math.round(vh - top - 10)) + "px");
 }
+
+/* 视口尺寸变了要**重新锚定**：--modal-top / --modal-maxh 是打开弹窗时按当时的视口
+   算成 px 写进去的，不会跟着视口自己变。窗口先缩小再放大时，若只算一次，卡片就一直
+   停在“小窗口那会儿”的矮高度上，再也长不回去（用户实测：笔记导出弹窗从 335px 回不来）。 */
+let _modalAnchorRaf = 0;
+function refreshModalAnchors() {
+  document.querySelectorAll(".modal.modal-top").forEach(anchorModalTop);
+}
+function scheduleModalAnchors() {
+  if (_modalAnchorRaf) return;
+  _modalAnchorRaf = requestAnimationFrame(() => {
+    _modalAnchorRaf = 0;
+    refreshModalAnchors();
+  });
+}
+window.addEventListener("resize", scheduleModalAnchors);
 
 /* 设置弹窗：LLM 服务 / 存储 与 OCR / 账号 三个页签（首页 / 阅读页共用）。
    学术库 Key 已从这里的「学术检索」页签移到阅读页「📤 导出」弹窗里（见 openNoteExportModal）。 */

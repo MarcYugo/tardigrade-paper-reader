@@ -21,8 +21,10 @@
     "textColor": "#26333f",
     "cScale0": "#e5eef8",
     "cScale1": "#f7eee7",
+    "cScale2": "#e5eef8",
     "cScaleLabel0": "#26333f",
-    "cScaleLabel1": "#3b302a"
+    "cScaleLabel1": "#3b302a",
+    "cScaleLabel2": "#26333f"
   },
   "themeCSS": ".timeline text { fill: #26333f !important; font-size: 14px !important; font-weight: 500 !important; line-height: 1.5 !important; } .timeline .section-title, .timeline text.sectionTitle, .timeline .section { fill: currentColor !important; opacity: 0.65 !important; font-weight: 600 !important; } .timeline-node circle { fill: #eef4fa !important; stroke: #bcd1e6 !important; } .timeline-node line, .timeline .lineWrapper line { stroke: currentColor !important; opacity: 0.25 !important; } .timeline-title, .timeline text.timeline-title, text.timeline-title, .chartTitleText, .flowchartTitleText, text.title { fill: currentColor !important; font-size: 17px !important; font-weight: 600 !important; }"
 }}%%
@@ -63,6 +65,13 @@ timeline
               : 机械导出 + Agent 导出
               : 缩放过渡动画
         11/28 : Agent 通信模块
+    section 2026-12
+        12/5 : 通信传输升级为 TLS 1.3
+             : 接入混合密钥交换
+             : transfer key 改为摘要入库
+             : 新增文献核验弹窗
+             : 辅助阅读弹窗支持拖动调节
+             : 胶囊卡片动画修补
 ```
 
 <details>
@@ -104,6 +113,8 @@ timeline
 
 11. [26/11/28] 增加 Agent 通信模块。
 
+12. [26/12/5] 通信模块传输层更改为 TLS 1.3 + 混合密钥交换；密钥存储改为摘要入库，存储hash后的密钥；文献核验弹窗；辅助阅读弹窗拖动调节功能；胶囊卡片动画修补
+
 </details>
 
 
@@ -123,7 +134,7 @@ flowchart TB
     end
 
     subgraph AG["⑤ Agent 运行时 · backend/agents"]
-        AG1["运行时 agent.py<br/>工具循环 · 历史卫生"]
+        AG1["运行时 agent.py<br/>工具循环 · 对话历史清理与管理"]
         AG2["LLM 接入 llm.py<br/>流式 · tool_calls · 三套配置"]
         AG3["技能 · 辅助阅读<br/>写整理卡片 · 定位页 / 笔记"]
         AG4["技能 · 笔记导出<br/>核验文献 · 生成报告"]
@@ -140,7 +151,7 @@ flowchart TB
             P3["Unlimited-OCR<br/>:9010 / 官网 API"]
         end
         subgraph CAP["③ 能力层 · 领域模块"]
-            C1["解析门面 pdf_parser<br/>统一契约 parse_pdf"]
+            C1["PDF 解析统一入口 pdf_parser<br/>统一契约 parse_pdf"]
             C2["文档装配 converter<br/>documents + 插图"]
             C3["引用映射 pdf_refs<br/>三套策略 · 纯本地"]
             C4["翻译 translate<br/>批量 · 缓存 · 兜底"]
@@ -163,8 +174,10 @@ flowchart TB
         end
     end
 
-    subgraph INFRA["⑦ 外部服务 · 沙盒 / 通信模块 / 数据库"]
+    subgraph INFRA["⑦ 外部服务 · 解析服务 / 沙盒 / 通信模块 / 数据库"]
         I4["LLM 服务<br/>DeepSeek · OpenAI · Ollama"]
+        I6["Surya 2 服务<br/>surya_doc_parse_service"]
+        I7["Unlimited-OCR 服务<br/>unlimited_ocr_service · 官网 API"]
         I1["draw-sandbox :8090<br/>绘图沙盒"]
         I2["agent_comm_service<br/>Redis Streams · 通信网关"]
         I5["学术检索<br/>OpenAlex · Semantic Scholar"]
@@ -217,6 +230,8 @@ flowchart TB
 
     %% ── 外部服务 ──
     AG2 -.->|"chat"| I4
+    P2 -.->|"调用"| I6
+    P3 -.->|"调用"| I7
     AG5 -.->|"绘图代码"| I1
     AG6 -.->|"消费 / 回包"| I2
     C6 -.->|"文献核验"| I5
@@ -243,7 +258,7 @@ flowchart TB
     class A1,A2,A3 appN;
     class S1,S2,S3 stoN;
     class P1,P2,P3 chN;
-    class I4,I1,I2,I5 infN;
+    class I4,I6,I7,I1,I2,I5 infN;
     class I3 dbN;
 
     style FE fill:#fbfcfe,stroke:#dfe6ee,stroke-width:1.4px,color:#33475b
@@ -310,7 +325,7 @@ flowchart TB
 
 ## MongoDB 数据存储
 
-论文数据全部存放在 MongoDB（部署方式见 `services/mongo_configuration/`）。默认只监听本机，只有本机上的应用能连，更适合个人使用。
+论文数据全部存放在 MongoDB（部署方式见 `services/mongo_configuration/`）。默认只监听本机，只有本机上的应用能连，更适合个人或小型实验室使用。
 
 存放内容：
 

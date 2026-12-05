@@ -184,6 +184,10 @@ class Store:
         """参考文献核验缓存：一次联网核验、之后导出直接复用（见 agents/skills/note_out.py）。"""
         return self.root / "refcheck" / f"{doc_id}.json"
 
+    def refverify_file(self, doc_id: str) -> Path:
+        """参考文献核验结果（链接 / 信任程度 / 状态，见 `ref_verify.py`）。"""
+        return self.root / "refverify" / f"{doc_id}.json"
+
     # ---------------- 阅读记录(records.json) ----------------
     def _read_records(self) -> list[dict]:
         with self._lock:
@@ -264,6 +268,7 @@ class Store:
         if self.doc_dir(doc_id).exists():
             shutil.rmtree(self.doc_dir(doc_id), ignore_errors=True)
         self.delete_refcheck(doc_id)
+        self.delete_refverify(doc_id)
 
     # ---------------- 图片 ----------------
     # 接口与 `MongoStore` 对齐（那边存 GridFS，这边落盘）：`converter` 与
@@ -356,6 +361,22 @@ class Store:
     def delete_refcheck(self, doc_id: str) -> None:
         try:
             self.refcheck_file(doc_id).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    # ---------------- 参考文献核验结果 ----------------
+    # 与 refcheck（导出侧的联网核验缓存）分开存：这里是**阅读页卡片**直接用的
+    # 「链接 + 信任程度 + 三态状态」，按条目原文指纹逐条对齐（见 ref_verify.py）。
+    def get_refverify(self, doc_id: str) -> dict | None:
+        data = self._read_json(self.refverify_file(doc_id), None)
+        return data if isinstance(data, dict) else None
+
+    def set_refverify(self, doc_id: str, data: dict) -> None:
+        self._write_json(self.refverify_file(doc_id), data)
+
+    def delete_refverify(self, doc_id: str) -> None:
+        try:
+            self.refverify_file(doc_id).unlink(missing_ok=True)
         except Exception:
             pass
 

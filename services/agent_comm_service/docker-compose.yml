@@ -49,6 +49,21 @@ services:
       STAMP_WINDOW: ${STAMP_WINDOW:-3600}
       # 回包必须由 reader 签名（HMAC，密钥=盖章密钥），否则进 DLQ
       REQUIRE_READER_SIG: ${REQUIRE_READER_SIG:-1}
+      # ---- 传输层：TLS 1.3-only + 后量子混合组 ----
+      # 留空 = 自动（/run/certs 下有证书就开）；生产建议显式写 1 并配 TLS_REQUIRE_PQ=1
+      TLS_ENABLED: ${TLS_ENABLED:-}
+      TLS_CERTFILE: ${TLS_CERTFILE:-/run/certs/server.crt}
+      TLS_KEYFILE: ${TLS_KEYFILE:-/run/certs/server.key}
+      TLS_KEY_PASSWORD: ${TLS_KEY_PASSWORD:-}
+      TLS_MIN_VERSION: ${TLS_MIN_VERSION:-TLSv1_3}
+      TLS_REQUIRE_PQ: ${TLS_REQUIRE_PQ:-0}
+      TLS_PQ_ASSUME_SUPPORTED: ${TLS_PQ_ASSUME_SUPPORTED:-0}
+      # 想强制“只要混合组”：把 deploy/openssl-pq.cnf 挂进来并指向它
+      # OPENSSL_CONF: /app/deploy/openssl-pq.cnf
+      # ---- 账号 key 只在库里存摘要 ----
+      TRANSFER_KEY_PEPPER: ${TRANSFER_KEY_PEPPER:-}
+      ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT: ${ACCOUNT_KEY_ALLOW_LEGACY_PLAINTEXT:-1}
+      ACCOUNT_KEY_MIGRATE_ON_USE: ${ACCOUNT_KEY_MIGRATE_ON_USE:-1}
       ALLOWED_INTENTS: paper.insight.validate,paper.section.query,paper.note.export,paper.note.list
       WORKER_CONCURRENCY: "16"
       QUOTA_QPS: "20"
@@ -57,15 +72,14 @@ services:
       # 没配就在这里直接报错，避免“默默把鉴权关掉”。
       AGENT_SECRETS: ${AGENT_SECRETS:?AGENT_SECRETS 未设置：请在 .env 里定义 {"<agent-id>":"<密钥>"}（见 .env.example）}
     healthcheck:
-      test:
-        - "CMD"
-        - "python"
-        - "-c"
-        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/healthz')"
+      test: ["CMD", "python", "healthcheck.py"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    volumes:
+      # 证书目录只读挂载；没有证书时把 TLS_ENABLED 设为 0（仅本机调试）
+      - ./certs:/run/certs:ro
     networks:
       - default
       - paper-net

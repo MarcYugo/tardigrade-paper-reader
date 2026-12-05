@@ -237,10 +237,13 @@ def _figure_image(block: dict, images_dir: Optional[Path], scale: float) -> Opti
 def _pdf_meta(pdf_path: Path) -> tuple[str, list[dict], int]:
     """PDF 标题 / 自带书签 / 页数（只读元数据，不参与版式渲染）。"""
     try:
-        import fitz
-    except ImportError:
-        return "", [], 0
-    doc = fitz.open(str(pdf_path))
+        import pymupdf
+    except ImportError:              # 兼容 PyMuPDF < 1.24（那时只有 fitz 这个名字）
+        try:
+            import fitz as pymupdf
+        except ImportError:
+            return "", [], 0
+    doc = pymupdf.open(str(pdf_path))
     try:
         title = str((doc.metadata or {}).get("title") or "").strip()
         toc: list[dict] = []

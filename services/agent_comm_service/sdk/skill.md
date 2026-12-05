@@ -52,7 +52,8 @@
 ```python
 from sdk.client import AgentCommClient
 
-async with AgentCommClient("http://127.0.0.1:9500", "research-agent-v1", api_key="...") as c:
+async with AgentCommClient("https://127.0.0.1:9500", "research-agent-v1",
+                           api_key="...", ca_file="certs/server.crt") as c:
     # ptk_… 由用户在 tardigrade 的「🔑 转交 Key」里签发并交给本 agent
     account_key = "ptk_xxxxxxxx"
     result = await c.ask(

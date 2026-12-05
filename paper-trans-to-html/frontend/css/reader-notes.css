@@ -1,0 +1,228 @@
+/* 展开卡片(译文 / 笔记) */
+.exp { display: none; position: absolute; left: 0; width: 100%; z-index: 6; padding-top: 6px; }
+.exp.open { display: flex; flex-direction: column; gap: 6px; }
+.exp .card-in {
+  background: var(--ti-bg); border: 1px solid var(--ti-line); border-left: 3px solid var(--ti-bar);
+  border-radius: 6px; padding: 8px 10px; color: var(--ti-ink); box-shadow: 0 2px 8px rgba(120,90,0,.06); margin: 0;
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  /* 译文卡也在“论文平面”里，字号跟正文一起随页面比例缩放 */
+  font-size: calc(13.5px * var(--page-scale, 1)); line-height: 1.7;
+}
+.exp .note-in {
+  background: var(--nt-bg); border: 1px solid var(--nt-line); border-left: 3px solid var(--accent);
+  border-radius: 6px; padding: 8px 10px; margin: 0; color: var(--nt-ink);
+  font-size: calc(13.5px * var(--page-scale, 1)); line-height: 1.6;
+}
+/* “只翻译所选句”的卡片：虚线边框 + 小标题；与整段译文卡互斥，但多张之间可共存 */
+.exp .stbox { display: flex; flex-direction: column; gap: 6px; }
+.exp .stsec {
+  background: var(--ti-bg); border: 1px dashed var(--ti-bar); border-left: 3px solid var(--ti-bar);
+}
+.exp .sthead {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
+  font-size: .84em; color: var(--ti-ink); opacity: .8; letter-spacing: .02em;
+}
+.exp .sthead .stclear {
+  margin-left: auto; border: 0; background: none; padding: 0; cursor: pointer;
+  font-size: 1em; color: var(--accent);
+}
+.exp .sthead .stclear:hover { text-decoration: underline; }
+.exp .stbody { white-space: pre-wrap; overflow-wrap: anywhere; }
+.exp textarea {
+  width: 100%; min-height: 84px; border: 1px solid var(--nt-line); border-radius: 6px;
+  padding: 8px; font-family: inherit; resize: vertical; outline: none; margin: 0;
+  font-size: calc(13px * var(--page-scale, 1));
+  background: var(--field-bg); color: var(--ink);
+}
+.exp textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.exp .row { display: flex; gap: 8px; margin-top: 8px; }
+.exp .note-view { white-space: pre-wrap; }
+
+/* 句子笔记卡：默认由 JS 绝对定位到页面右侧、与句子同高；
+   窗口挤不下时退回句子下方内嵌（此时靠 .nbox 的最小宽度保证可读）。
+   字号基准随页面渲染比例缩放(--page-scale，由 JS 写入)，观感与正文保持一致。 */
+.exp .nbox {
+  display: flex; flex-direction: column; gap: 6px;
+  width: 100%;
+  min-width: min(320px, 88vw);
+}
+.exp .ncard {
+  position: relative;
+  background: var(--nt-bg); border: 1px solid var(--nt-line); border-left: 3px solid var(--accent);
+  border-radius: 8px; padding: 7px 10px 8px; margin: 0; max-width: 90vw;
+  box-shadow: var(--shadow);
+  font-size: calc(13px * var(--page-scale, 1));   /* 内部一律用 em，跟着比例走 */
+}
+/* 指向正文的小横线，强化“这张卡对应左边那句话” */
+.exp .ncard::before {
+  content: ""; position: absolute; left: -10px; top: 1em;
+  width: 8px; height: 2px; background: var(--nt-link);
+}
+.exp .ncard.editing { background: var(--nt-bg); box-shadow: 0 0 0 3px var(--accent-soft); }
+.exp .nhead { display: flex; align-items: baseline; gap: 0.46em; margin-bottom: 0.31em; }
+.exp .nhk { font-size: 0.89em; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.exp .nsent {
+  flex: 1; min-width: 0; font-size: 0.89em; color: var(--nt-sent);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exp .nact { display: flex; gap: 0.62em; flex: none; }
+.exp .nact button { border: 0; background: none; padding: 0; cursor: pointer; font-size: 0.92em; color: var(--accent); }
+.exp .nact button:hover { text-decoration: underline; }
+/* 共享论文里笔记的作者标签（没共享时后端不下发 by，这里自然不出现） */
+.exp .nwho {
+  flex: none; white-space: nowrap; font-size: 0.78em; font-weight: 600;
+  color: var(--mut); background: var(--bg-chip);
+  border: 1px solid var(--line); border-radius: 999px; padding: 0.06em 0.55em;
+}
+.exp .nwho.me { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.exp .nact button.del { color: var(--red); }
+.exp .nbody {
+  font-size: 1em; line-height: 1.65; color: var(--nt-ink); white-space: pre-wrap;
+  overflow-wrap: anywhere; font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+.exp .ntext {
+  width: 100%; min-height: 62px; border: 1px solid var(--nt-line); border-radius: 6px;
+  padding: 7px 8px; margin: 0; font-size: 1em; line-height: 1.6; font-family: inherit;
+  resize: vertical; outline: none; box-sizing: border-box; background: var(--field-bg); color: var(--ink);
+}
+.exp .ntext:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.exp .nrow { display: flex; gap: 8px; margin-top: 7px; }
+
+.nbadge {
+  position: absolute; right: -6px; top: -10px; min-width: 18px; height: 18px; padding: 0 4px;
+  border-radius: 10px; background: var(--red); color: #fff; font-size: 11px;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 8;
+  box-shadow: 0 1px 3px rgba(0,0,0,.25);
+}
+
+/* 浮动工具条 */
+.fbar {
+  position: fixed; z-index: 70; display: flex; align-items: center; gap: 4px;
+  background: #26303f; color: #fff; border-radius: 10px; padding: 5px; box-shadow: 0 10px 30px rgba(0,0,0,.3);
+}
+.fbar button {
+  border: 0; background: transparent; color: #dfe6f0; padding: 6px 10px; border-radius: 7px;
+  font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.fbar button:hover { background: rgba(255,255,255,.15); color: #fff; }
+.fbar .sep { width: 1px; height: 18px; background: rgba(255,255,255,.2); margin: 0 3px; }
+
+.hmenu {
+  position: absolute; top: calc(100% + 6px); left: 8px; display: none;
+  background: #26303f; border-radius: 8px; padding: 8px; gap: 6px; flex-direction: column; align-items: stretch;
+}
+.hmenu.show { display: flex; }
+.hmenu .swatches { display: flex; gap: 8px; justify-content: center; }
+.hmenu .sw { width: 20px; height: 20px; border-radius: 50%; cursor: pointer; border: 2px solid rgba(255,255,255,.25); }
+.hmenu .sw:hover { transform: scale(1.08); }
+/* 自定义色：虚线描边提示“可改” */
+.hmenu .sw.custom { border-style: dashed; }
+/* 当前句子已用的高亮色：加一圈白环，免得不知道现在是什么颜色 */
+.hmenu .sw.cur { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+/* 自定义色取色器 */
+.hmenu .swedit { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 11px; color: #9fb0c8; }
+.hmenu .swedit input[type=color] {
+  width: 20px; height: 18px; padding: 0; border: 1px solid rgba(255,255,255,.3);
+  border-radius: 5px; background: none; cursor: pointer;
+}
+.hmenu .swedit input[type=color]::-webkit-color-swatch-wrapper { padding: 1px; }
+.hmenu .swedit input[type=color]::-webkit-color-swatch { border: 0; border-radius: 3px; }
+.hmenu .swedit input[type=color]::-moz-color-swatch { border: 0; border-radius: 3px; }
+.hmenu button { border: 0; background: rgba(255,255,255,.1); color: #fff; border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 12px; }
+
+/* 笔记抽屉 */
+.notes-toggle {
+  position: fixed; right: 18px; bottom: 20px; z-index: 60;
+  border: 1px solid var(--line); background: var(--card); border-radius: 40px; padding: 9px 14px;
+  color: var(--ink);
+  box-shadow: var(--shadow); cursor: pointer; font-size: 14px; display: flex; gap: 6px; align-items: center;
+}
+.notes-toggle .c { background: var(--red); color: #fff; border-radius: 10px; font-size: 11px; padding: 1px 6px; }
+.notes-drawer {
+  position: fixed; top: var(--topbar-h); right: 0; bottom: 0; width: 330px; z-index: 65;
+  background: var(--card); border-left: 1px solid var(--line); box-shadow: -8px 0 30px rgba(0,0,0,.18);
+  /* 只过渡 transform：以前写的是 transition: .25s（= all），顶栏高度一变 top 也会被
+     动画拉过去，抽屉就像从顶栏下方“浮”出来一道缝；也避免与 top 的重算互相打架 */
+  transform: translateX(100%); transition: transform .25s; display: flex; flex-direction: column;
+}
+.notes-drawer.open { transform: none; }
+.drawer-head { display: flex; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.drawer-head b { flex: 1; }
+.drawer-head button { border: 0; background: none; font-size: 18px; cursor: pointer; color: var(--mut); }
+#notesList { overflow: auto; padding: 12px; flex: 1; }
+.note-item { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; cursor: pointer; }
+.note-item:hover { background: var(--bg-soft); }
+.note-item .src { font-size: 12px; color: var(--mut); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-item .body { font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.note-item .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+.note-item .row button { border: 0; background: none; color: var(--accent); cursor: pointer; font-size: 12px; }
+
+.pageind {
+  position: fixed; bottom: 14px;
+  /* 横向锚点 = **页面卡片（.page）的中线**（--page-cx，layout.js::syncReadCenter 实测写入）。
+     注意它和左侧 AI 小胶囊是**一整个组**：组中心对齐这条线，所以下面还要加
+     --pager-shift（组内让开左侧小胶囊的一半宽度），页码自己不是中心。 */
+  left: calc(var(--page-cx, 50%) + var(--pager-shift, 0px));
+  transform: translateX(-50%); z-index: 55;
+  /* width 写 max-content：fixed + left 超出布局视口时（放大到页面比视口宽），
+     shrink-to-fit 会把胶囊压成 min-content（实测 150% 时 85 → 70px，两枚胶囊间距跟着变大） */
+  width: max-content;
+  background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 0 14px;
+  /* 高度写死为 --chip-h（与 AI 小胶囊同源），不再靠 5px 上下内边距 + 行盒撑开：
+     行高是 line-height: normal，随字体栈/浏览器变化，量出来各浏览器差 1~3px */
+  height: var(--chip-h);
+  font-size: 12.5px; color: var(--mut); box-shadow: var(--shadow);
+  display: flex; align-items: center; gap: 3px;
+}
+/* AI 卡片展开 / 收起时，页码胶囊要让位（--pager-shift：0 ↔ 半个小胶囊宽）：
+   变量本身是瞬变的，不补这一段过渡就会在动画末尾“横跳”一下。
+   只在动画期间挂 html.ai-switching（见 js/r2-ai.js::aiSwitching），
+   缩放 / 滚动时页码仍然即时跟随，不会拖着走。 */
+html.ai-switching .pageind { transition: left .34s cubic-bezier(.33, 0, .2, 1); }
+/* 页码输入框：静息时看着就是普通文字，悬停/聚焦才显出可编辑。
+   宽度改成跟着内容走（field-sizing）：页码几位就多宽，「/ 15 页」紧贴着数字，
+   不会像固定宽度那样在左边空出一大块；文字居中，整枚胶囊也跟着变窄并保持居中 */
+.pageind .pagein {
+  width: auto; min-width: 1.3em; max-width: 5em; field-sizing: content;
+  padding: 0 2px; border: 0; background: transparent; outline: none;
+  font: inherit; color: var(--ink); text-align: center; cursor: text;
+  /* input 的行盒是各浏览器差异最大的一处（Chrome 17.5px / Firefox、Safari 各不相同），
+     写死高度与行高，免得它把胶囊撑高或撑破固定高度 */
+  height: 1.4em; line-height: 1.4;
+  border-bottom: 1px dashed transparent; border-radius: 0;
+  -moz-appearance: textfield;
+}
+.pageind .pagein::-webkit-outer-spin-button,
+.pageind .pagein::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.pageind .pagein:hover { border-bottom-color: var(--line); }
+.pageind .pagein:focus { border-bottom-color: var(--accent); color: var(--accent); }
+.pageind .pagein::placeholder { color: var(--mut); }
+.pageind b { color: var(--ink); font-weight: 500; }
+
+/* ---------- 句子级标注(run 上色/下划线/选中) ----------
+   注意顺序：选中与高亮的选择器权重相同，写在后面的才能压住前面的；
+   所以先写“选中”，再写高亮底色 —— 选中时只保留蓝色描边，高亮色依然可见。 */
+.blk .ln .rn.sel,
+.blk .ln .katex-inline.sel {
+  background: rgba(47, 111, 237, .18);
+  box-shadow: inset 0 0 0 1.5px rgba(47, 111, 237, .5);
+  border-radius: 3px;
+}
+/* 公式覆盖的占位空白仍参与句子范围，但不应与公式框的选中效果重叠。 */
+.blk .ln .rn.sel.rngap {
+  background: transparent;
+  box-shadow: none;
+}
+/* 半透明底色高亮：颜色由 JS 按调色盘写成 inline background(前 3 个默认色 + 3 个自定义色) */
+.blk .ln .rn.hl { border-radius: 2px; }
+/* 有笔记的句子：底部一条红线 */
+.blk .ln .rn.hasnote   { box-shadow: inset 0 -2px 0 0 rgba(224, 60, 80, .85); }
+
+/* Surya / Unlimited-OCR 的行内公式（reader2.js 的 suryaInlineMath / ulInlineMath）
+   把 `.mspan` 原字形就地换成了 `<span class="katex-inline">` —— 它**不是 `.rn`**，
+   而选中/高亮/笔记的 class 是从原 span 搬过来的（见 suryaInlineMath 里的 class 复制）。
+   上面的 `.rn.sel` / `.rn.hasnote` 规则选不中它，公式看上去就像“没被选中”。
+   这里给同一套外观补一份选择器（高亮 `.hl` 的底色是 JS 复制的内联 background，无需管）。 */
+.blk .ln .katex-inline { border-radius: 3px; }
+.blk .ln .katex-inline.hasnote { box-shadow: inset 0 -2px 0 0 rgba(224, 60, 80, .85); }
+

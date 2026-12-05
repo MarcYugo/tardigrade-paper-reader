@@ -37,31 +37,40 @@ python scripts/paper_comm.py <子命令> [参数]
 python scripts/paper_comm.py status
 ```
 
-服务地址自动探测 `http://127.0.0.1:8090`（本地直跑）和 `http://127.0.0.1:9500`
-（docker compose 映射）。凭据优先从脚本目录的 `.env` 自动加载，也可用参数或环境变量覆盖，
+服务地址自动探测 `http://127.0.0.1:8090` / `http://127.0.0.1:9500`，以及对应
+`https://`（通信服务默认自己终止 TLS）。**配置全部由脚本自动加载**：它会按优先级合并
+多份 `.env`（技能自带 `scripts/.env` → 技能根目录 → 当前目录 → 工作区里的
+`paper-trans-to-html/`、`services/agent_comm_service/` 等），再把值注入进程环境；
+**你（agent）不需要去读 / cat `.env`**，也不要把它打印出来。
 优先级：**命令行参数 > 进程环境变量 > `.env`**。
 
 | 参数 | 环境变量 / .env 键 | 说明 |
 |---|---|---|
 | `--transfer-key` | `PAPER_COMM_TRANSFER_KEY` | **账号转交 Key（`ptk_…`）：数据授权，必填** |
-| `--base-url` | `PAPER_COMM_URL` | 通信服务地址 |
-| `--agent-id` | `PAPER_COMM_AGENT_ID` | 你的 agent 身份，默认 `research-agent-v1` |
-| `--api-key` | `PAPER_COMM_API_KEY` | 传输层 agent 密钥（服务端 `AGENT_SECRETS`） |
+| `--base-url` | `PAPER_COMM_URL` / `AGENT_COMM_URL` | 通信服务地址（不填就自动探测） |
+| `--agent-id` | `PAPER_COMM_AGENT_ID` / `AGENT_ID` | 你的 agent 身份，默认 `research-agent-v1` |
+| `--api-key` | `PAPER_COMM_API_KEY`；兼容 `AGENT_SECRETS` | 传输层 agent 密钥（服务端 `AGENT_SECRETS`） |
 | `--secret` | `PAPER_COMM_SECRET` | 开启签名校验时必填（HMAC-SHA256） |
-| `--env-file` | `PAPER_COMM_ENV_FILE` | 指定 `.env` 路径 |
+| `--env-file` | `PAPER_COMM_ENV_FILE` | 指定**单个** `.env`（给了就只读它） |
+| `--ca-file` | `PAPER_COMM_CA_FILE` | https 的 CA / 自签名证书；不填自动找 `agent_comm_service/certs/server.crt` |
+| — | `PAPER_COMM_TLS_VERIFY` | `0` = 不校验（**仅本机调试**）；`1` = 校验；其它值当证书路径 |
 
-`.env` 查找顺序：`--env-file` → `$PAPER_COMM_ENV_FILE` → **脚本目录/.env** → 当前目录/.env。
-`status` 会回显实际用的文件、传输层鉴权方式、账号 key 是否已配置（只显示前 8 位），
-并用一个不存在的 rid 真实探一次 `X-Api-Key`：`transport_ok.status=404` 说明凭据对，
-`=401` 说明 **`PAPER_COMM_API_KEY` 与服务端 `AGENT_SECRETS` 不一致**（此时 `status` 退出码 5）。
+`.env` 查找顺序（**合并，前面的优先**）：`--env-file`（只读它）→ `$PAPER_COMM_ENV_FILE` →
+`scripts/.env` → 技能根目录/.env → 当前目录/.env → 向上逐级的工作区/应用/网关配置。
+合并后的键会 `setdefault` 到进程环境；真实环境变量永远优先、不会被覆盖。
+`status` 会回显 `env_files_loaded`、`tls`（是否校验证书、用的哪个 CA）、传输层鉴权方式、
+账号 key 是否已配置（只显示前 8 位），并用一个不存在的 rid 真实探一次 `X-Api-Key`：
+`transport_ok.status=404` 说明凭据对，`=401` 说明 **`PAPER_COMM_API_KEY` 与服务端
+`AGENT_SECRETS` 不一致**（此时 `status` 退出码 5）。
 
-可用的 `.env` 写法：
+可用的 `.env` 写法（技能已自带一份，检查有无缺项即可，不要整份贴进对话）：
 
 ```dotenv
 PAPER_COMM_AGENT_ID=research-agent-v1
 PAPER_COMM_API_KEY=change-me                  # 传输层身份（不是账号 key！）
 PAPER_COMM_TRANSFER_KEY=ptk_xxxxxxxx          # 数据授权：用户生成后给你
-# 也兼容直接沿用服务端的 AGENT_SECRETS（自动取当前 agent 的密钥）
+# PAPER_COMM_URL=https://127.0.0.1:9500      # 不填就自动探测
+# PAPER_COMM_CA_FILE=…/certs/server.crt      # 自签名证书：不填会自动找
 ```
 
 > `KEY_HASH_PEPPER` 是服务端算摘要用的，**不是凭据**，新模型下也不再参与鉴权；
