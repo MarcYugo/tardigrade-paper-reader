@@ -175,13 +175,13 @@ flowchart TB
     end
 
     subgraph INFRA["⑦ External services · parsing services / sandbox / comm module / database"]
-        I4["LLM services<br/>DeepSeek · OpenAI · Ollama"]
+        I4["LLM services<br/>Ollama · vLLM · SGLang"]
+        I3[("MongoDB · GridFS<br/>nine collections + figure blobs")]
         I6["Surya 2 service<br/>surya_doc_parse_service"]
         I7["Unlimited-OCR service<br/>unlimited_ocr_service · official API"]
         I1["draw-sandbox :8090<br/>drawing sandbox"]
         I2["agent_comm_service<br/>Redis Streams · comm gateway"]
         I5["Academic search<br/>OpenAlex · Semantic Scholar"]
-        I3[("MongoDB · GridFS<br/>nine collections + figure blobs")]
     end
 
     %% ── Presentation layer → Application layer ──
