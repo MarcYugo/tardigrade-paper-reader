@@ -362,7 +362,7 @@ To communicate with the built-in tardigrade agent from other agent products, a s
 </table>
 
 ## LLM Settings
-The LLM settings provide presets for <img src="./paper-trans-to-html/frontend/logo/provider/openai.svg"> `OpenAI`, <img src="./paper-trans-to-html/frontend/logo/provider/anthropic.svg"> `Anthropic`, <img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`, <img src="./paper-trans-to-html/frontend/logo/provider/grok.svg"> `Grok`, <img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`, <img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google`, and `local self-hosted mode`.
+The LLM settings provide presets for <img src="./paper-trans-to-html/frontend/logo/provider/openai-white.svg"> `OpenAI`, <img src="./paper-trans-to-html/frontend/logo/provider/anthropic-white.svg"> `Anthropic`, <img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`, <img src="./paper-trans-to-html/frontend/logo/provider/grok-white.svg"> `Grok`, <img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`, <img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google`, and `local self-hosted mode`.
 > In practice there is no fixed base URL and any can be chosen; only up to 3 settings can be saved.
 
 ## Features
