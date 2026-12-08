@@ -361,7 +361,7 @@ flowchart TB
 
 ## LLM 设置
 LLM 设置预设了 <img src="./paper-trans-to-html/frontend/logo/provider/openai-white.svg"> `OpenAI`、<img src="./paper-trans-to-html/frontend/logo/provider/anthropic-white.svg"> `Anthropic`、<img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`、<img src="./paper-trans-to-html/frontend/logo/provider/grok-white.svg"> `Grok`、<img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`、<img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google` 和 `本地自建模式` 可供选择。
-> 实现上来说没有固定base url，可以任意选择，能够保存的设置只有3套。
+> 实现上来说没有固定base url，可以任意选择，能够保存的设置只有3套 。
 
 ## 使用功能
 
