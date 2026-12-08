@@ -95,7 +95,9 @@ def api_docs(request: Request):
     """
     user = require_user(request)
     me = user["username"]
-    return [doc_view(rec, me) for rec in runtime.store.list_for_user(me)]
+    readings = runtime.store.readings_for_user(me)
+    return [doc_view(rec, me, readings.get(rec.get("id")))
+            for rec in runtime.store.list_for_user(me)]
 
 
 @router.get("/api/doc/{doc_id}")
@@ -114,7 +116,8 @@ def api_doc(request: Request, doc_id: str,
         raise HTTPException(404, "文档数据缺失") from exc
     if page_from is None and page_to is None:
         return doc
-    return doc_slice(doc, page_from, page_to)
+    return doc_slice(doc, page_from, page_to,
+                     meta=runtime.store.doc_slice_meta(doc_id))
 
 
 @router.post("/api/doc/{doc_id}/title")
@@ -169,9 +172,13 @@ async def api_doc_refs_verify(request: Request, doc_id: str,
                               payload: dict = Body(default=None)):
     """用 Agent 的学术库检索工具链把**整张参考文献列表**核验一遍。
 
-    逐条给 Crossref / OpenAlex / Semantic Scholar / arXiv 检索，得到文献链接与
+    逐条给 OpenAlex / Crossref / arXiv / 网页搜索检索，得到文献链接与
     信任程度，并把结果**跟论文数据一样存进存储后端**（`store.set_refverify`）：
     刷新页面、换浏览器、隔天再看都还在，重复核验只补查没结论的条目。
+
+    这个接口**不等核验跑完**：任务丢到后台线程后立刻返回（`{"running": true, ...}`），
+    前端用下面的 `GET .../refs/verify/status` 轮询进度。这样关弹窗 / 刷新页面
+    都不会把核验打断（原来放在 `run_in_threadpool` 里，跟请求同生共死）。
 
     body / query：`only_pending=true`（「重新核验」按钮）只查**还没有结论**的条目，
     已通过 / 已不通过的一律复用（连过期的“不通过”也不再重查）；
@@ -185,13 +192,39 @@ async def api_doc_refs_verify(request: Request, doc_id: str,
         doc = runtime.store.read_doc(doc_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, "文档数据缺失") from exc
-    result = await run_in_threadpool(
-        ref_verify_mod.verify_references, doc,
-        store=runtime.store, doc_id=doc_id,
+    return ref_verify_mod.start_verify(
+        doc, store=runtime.store, doc_id=doc_id,
         cfg=scholar_agent_config(runtime.settings.scholar_merged(user["username"])),
         refresh=bool(payload.get("refresh")),
         only_pending=bool(payload.get("only_pending")))
-    return result
+
+
+@router.post("/api/doc/{doc_id}/refs/verify/stop")
+async def api_doc_refs_verify_stop(request: Request, doc_id: str):
+    """停止这篇论文正在跑的文献核验（前端「停止核验」按钮）。
+
+    协作式：只把停止信号置位，`verify_references` 的调度循环在下一轮（≤1s）就不再
+    下发新任务 —— **已经查完的条目照常落库**，没跑完的留作「待核验」，下次点
+    「核验未核验的（N 条）」接着查，不用从头再来。已经在飞的那几条请求会自然结束，
+    所以返回时 `running` 可能还是 `true`（`stopping: true`），前端继续轮询到
+    `running: false` 才算真正停下来。
+    """
+    doc_access(request, doc_id, "write")
+    return {"ok": True, **ref_verify_mod.stop_verify(doc_id)}
+
+
+@router.get("/api/doc/{doc_id}/refs/verify/status")
+async def api_doc_refs_verify_status(request: Request, doc_id: str):
+    """文献核验进度（前端每 1.5s 轮询一次）。
+
+    只读内存里的运行状态，不读存储、不联网，很轻。`running` 为 `false` 时看
+    `counts` / `error` 就知道这轮的结果；从没跑过则 `running: false`、无其它字段。
+    """
+    doc_access(request, doc_id)
+    status = ref_verify_mod.run_status(doc_id)
+    if not status:
+        return {"ok": True, "running": False, "doc_id": doc_id}
+    return {"ok": True, **status}
 
 
 @router.get("/api/doc/{doc_id}/img/{fname}")

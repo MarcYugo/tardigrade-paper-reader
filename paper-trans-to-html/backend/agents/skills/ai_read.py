@@ -23,17 +23,13 @@
 from __future__ import annotations
 
 import re
-from typing import Iterator
+from typing import AsyncIterator, Iterator
 
 from ...ai_read import (EDIT_ITEM_CHARS, EDIT_TITLE_CHARS, MAX_REPLY_CHARS,
                         chat_payload, clean_summary, summary_text)
 from ...translate import Translator
-from ..agent import Skill, run_tool_loop, stream_completion
-
-# 对话循环的上限：最多 4 轮、总共 4 次工具调用、单轮最多 4 个并行调用
-MAX_TOOL_ROUNDS = 4
-MAX_TOOL_CALLS = 4
-MAX_TOOL_PARALLEL = 4
+from ..agent import (Skill, run_tool_loop, run_tool_loop_async,
+                     stream_completion, stream_completion_async)
 
 
 _AGENT_SYSTEM = (
@@ -110,20 +106,21 @@ SKILL = Skill(
                  "或把阅读器定位到论文页 / 某条笔记（跳转前先征求用户确认）。"),
     system_prompt=_AGENT_SYSTEM,
     tools=tuple(AGENT_TOOLS),
+    # 对话要快：最多 4 轮、总共 4 次调用、单轮最多 4 个并行；正文防跑飞
+    max_rounds=4,
+    max_calls=4,
+    max_per_round=4,
+    max_chars=MAX_REPLY_CHARS,
+    temperature=0.5,
+    final_reply=True,
 )
 
 
-def reply_agent_stream(translator: Translator, *, title: str, notes: list[dict],
-                       summary: dict | None, history: list[dict], message: str,
-                       article: str = "", execute_tool=None,
-                       pending_navigation: dict | None = None,
-                       navigation_answer: str | None = None) -> Iterator[dict]:
-    """带两个受限工具的 Agent 对话，事件是正文增量、工具状态与页面动作。
-
-    循环本身在 `agents/agent.py::run_tool_loop`；这里只负责：
-    拼上下文 + 技能提示词、把「上一轮待确认的导航」写进提示词、把通用的
-    `confirmation` 事件转成前端认识的 `confirm_navigation`。
-    """
+def _agent_payload(*, title: str, notes: list[dict], summary: dict | None,
+                   history: list[dict], message: str, article: str,
+                   pending_navigation: dict | None,
+                   navigation_answer: str | None) -> tuple[str, list[dict]]:
+    """同步/异步两个入口共用的上下文拼装（避免两份提示词漂移）。"""
     system, msgs = chat_payload(title=title, notes=notes, summary=summary,
                                 history=history, message=message, article=article)
     system += SKILL.system_prompt
@@ -138,13 +135,53 @@ def reply_agent_stream(translator: Translator, *, title: str, notes: list[dict],
             + "只有用户明确同意时才调用 navigate_to_content，并且只能使用上一轮确认的同一目标；"
             "如果用户拒绝，就不要调用导航工具；如果回答不明确，就继续询问，不要跳转。"
         )
+    return system, msgs
+
+
+def reply_agent_stream(translator: Translator, *, title: str, notes: list[dict],
+                       summary: dict | None, history: list[dict], message: str,
+                       article: str = "", execute_tool=None,
+                       pending_navigation: dict | None = None,
+                       navigation_answer: str | None = None) -> Iterator[dict]:
+    """带两个受限工具的 Agent 对话，事件是正文增量、工具状态与页面动作。
+
+    循环本身在 `agents/agent.py::run_tool_loop`；这里只负责：
+    拼上下文 + 技能提示词、把「上一轮待确认的导航」写进提示词、把通用的
+    `confirmation` 事件转成前端认识的 `confirm_navigation`。
+    """
+    system, msgs = _agent_payload(
+        title=title, notes=notes, summary=summary, history=history,
+        message=message, article=article,
+        pending_navigation=pending_navigation, navigation_answer=navigation_answer)
     for event in run_tool_loop(
             complete=stream_completion(translator), system=system, messages=msgs,
-            skill=SKILL, execute_tool=execute_tool, max_rounds=MAX_TOOL_ROUNDS,
-            max_calls=MAX_TOOL_CALLS, max_per_round=MAX_TOOL_PARALLEL,
-            max_chars=MAX_REPLY_CHARS, temperature=0.5, final_reply=True):
+            skill=SKILL, execute_tool=execute_tool):
         if event.get("type") == "confirmation":
             # 运行时只认识通用的 confirmation；前端契约保持 confirm_navigation + action
+            yield {"type": "confirm_navigation", "action": event.get("confirmation")}
+        else:
+            yield event
+
+
+async def reply_agent_stream_async(translator: Translator, *, title: str,
+                                   notes: list[dict], summary: dict | None,
+                                   history: list[dict], message: str,
+                                   article: str = "", execute_tool=None,
+                                   pending_navigation: dict | None = None,
+                                   navigation_answer: str | None = None) -> AsyncIterator[dict]:
+    """`reply_agent_stream` 的异步版：事件契约完全相同，前端无感。
+
+    不再占用工作线程：一轮对话只占一个 coroutine，工具里的同步 IO 由
+    `run_tool_loop_async` 自动放线程执行。
+    """
+    system, msgs = _agent_payload(
+        title=title, notes=notes, summary=summary, history=history,
+        message=message, article=article,
+        pending_navigation=pending_navigation, navigation_answer=navigation_answer)
+    async for event in run_tool_loop_async(
+            complete=stream_completion_async(translator), system=system,
+            messages=msgs, skill=SKILL, execute_tool=execute_tool):
+        if event.get("type") == "confirmation":
             yield {"type": "confirm_navigation", "action": event.get("confirmation")}
         else:
             yield event
@@ -258,5 +295,6 @@ def add_summary_item(summary: dict | None, args: dict) -> tuple[dict, dict]:
             "section": section}, merged
 
 
-__all__ = ["SKILL", "AGENT_TOOLS", "reply_agent_stream", "add_summary_item",
-           "locate_page", "locate_text_block", "SUMMARY_SECTIONS"]
+__all__ = ["SKILL", "AGENT_TOOLS", "reply_agent_stream",
+           "reply_agent_stream_async", "add_summary_item", "locate_page",
+           "locate_text_block", "SUMMARY_SECTIONS"]

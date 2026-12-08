@@ -24,11 +24,14 @@ OpenAI 兼容后端就拒绝）、流式增量拼接、`tool_calls` 片段合并
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import threading
+import time
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import AsyncIterator, Iterable, Iterator
 
 import httpx
 
@@ -49,6 +52,19 @@ class LlmUnavailable(Exception):
 
     旧名 `TranslationUnavailable` 保留为别名，避免老代码/外部脚本 import 失败。
     """
+
+
+class _LlmHttpError(LlmUnavailable):
+    """带 HTTP 状态码的上游错误（只用于判断「该不该重试」）。"""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+# 这些状态码重试有意义（限流 / 上游抖动）；401 / 400 / 404 重试也没用。
+_RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+_MAX_RETRY_DELAY = 30.0
 
 
 # 兼容旧名：早期只有翻译用它，外部代码可能仍在 import。
@@ -223,6 +239,18 @@ class LlmClient:
         self.timeout = float(cfg.get("timeout") or 120)
         # 结构化 JSON 的输出上限（0/未配置 → `DEFAULT_JSON_MAX_TOKENS`）
         self.max_tokens = cfg.get("max_tokens") or cfg.get("max_output_tokens") or 0
+        # 429 / 5xx / 连接错误的重试次数与退避基数（工具循环一轮要发多次请求，
+        # 任意一次上游抖动都不该让整轮对话作废）
+        try:
+            self.retries = max(0, min(5, int(cfg.get("retries", 2))))
+        except (TypeError, ValueError):
+            self.retries = 2
+        try:
+            self.retry_backoff = max(0.0, float(cfg.get("retry_backoff", 0.8)))
+        except (TypeError, ValueError):
+            self.retry_backoff = 0.8
+        # 最近一次请求的 usage（上游没返回就是 None）；工具循环用它累计 token
+        self.last_usage: dict | None = None
         # 有 Key 且不是显式选 Google → 一律按 OpenAI 兼容接口调用；否则退免费兜底
         self.backend = "google" if (self.provider == "google" or not key) else "openai"
 
@@ -230,6 +258,7 @@ class LlmClient:
     def provider_label(self) -> str:
         return {"deepseek": "DeepSeek", "openai": "OpenAI",
                 "anthropic": "Anthropic (Claude)",
+                "grok": "xAI Grok", "qwen": "通义千问 Qwen",
                 "custom": "OpenAI 兼容服务", "google": "Google(免费兜底)"}.get(
                     self.provider, self.provider or "自定义")
 
@@ -252,24 +281,64 @@ class LlmClient:
             raise LlmUnavailable(f"模型响应解析失败：{exc}") from exc
 
     def post_chat_payload(self, body: dict) -> dict:
-        """POST 一次 chat/completions，返回完整的 OpenAI 兼容响应。"""
-        try:
-            resp = httpx.post(
-                f"{self.base}/chat/completions",
-                headers={"Authorization": "Bearer " + self.key,
-                         "Content-Type": "application/json"},
-                json=body, timeout=self.timeout)
-        except Exception as exc:
-            raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+        """POST 一次 chat/completions，返回完整的 OpenAI 兼容响应。
 
-        if resp.status_code != 200:
+        429 / 5xx / 连接错误按指数退避重试（`retries` 次，`Retry-After` 优先）；
+        401 / 400 / 404 之类直接失败。成功时顺手记下 `usage`（工具循环的 token 统计）。
+        """
+        attempt = 0
+        while True:
+            try:
+                resp = httpx.post(
+                    f"{self.base}/chat/completions",
+                    headers={"Authorization": "Bearer " + self.key,
+                             "Content-Type": "application/json"},
+                    json=body, timeout=self.timeout)
+            except Exception as exc:
+                if attempt < self.retries:
+                    log.warning("请求模型服务失败（%s），第 %d 次重试", exc, attempt + 1)
+                    self._sleep_before_retry(attempt, None)
+                    attempt += 1
+                    continue
+                raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+
+            if resp.status_code == 200:
+                break
+            if resp.status_code in _RETRY_STATUS and attempt < self.retries:
+                log.warning("模型服务返回 %s，第 %d 次重试",
+                            resp.status_code, attempt + 1)
+                self._sleep_before_retry(attempt, resp)
+                attempt += 1
+                continue
             raise LlmUnavailable(
                 f"模型服务返回 {resp.status_code}：{resp.text[:200]}")
 
         try:
-            return resp.json()
+            data = resp.json()
         except Exception as exc:
             raise LlmUnavailable(f"模型响应解析失败：{exc}") from exc
+        if isinstance(data, dict) and isinstance(data.get("usage"), dict):
+            self.last_usage = data["usage"]
+        else:
+            self.last_usage = None
+        return data
+
+    def _sleep_before_retry(self, attempt: int, resp) -> None:
+        """指数退避（`Retry-After` 优先，上限 30s）。"""
+        delay = self.retry_backoff * (2 ** attempt)
+        header = None
+        if resp is not None:
+            try:
+                header = resp.headers.get("Retry-After")
+            except Exception:
+                header = None
+        if header:
+            try:
+                delay = max(delay, float(header))
+            except (TypeError, ValueError):
+                pass
+        if delay > 0:
+            time.sleep(min(delay, _MAX_RETRY_DELAY))
 
     def _json_max_tokens(self, override: int | None) -> int:
         """本次结构化请求的输出上限：显式参数 → 配置 → `DEFAULT_JSON_MAX_TOKENS`。"""
@@ -384,8 +453,39 @@ class LlmClient:
         return self._stream_completion(body)
 
     def _stream_completion(self, body: dict) -> Iterator[dict]:
+        """流式请求（带重试）：已经吐过正文就不再重试，免得前端收到重复内容。"""
+        attempt = 0
+        while True:
+            emitted = False
+            try:
+                for event in self._stream_once(body):
+                    if event.get("type") == "delta":
+                        emitted = True
+                    elif isinstance(event.get("usage"), dict):
+                        self.last_usage = event["usage"]
+                    yield event
+                return
+            except LlmUnavailable as exc:
+                status = getattr(exc, "status", None)
+                retryable = status is None or status in _RETRY_STATUS
+                if emitted or not retryable or attempt >= self.retries:
+                    raise
+                log.warning("流式请求失败（尚未输出正文），第 %d 次重试：%s",
+                            attempt + 1, exc)
+                self._sleep_before_retry(attempt, None)
+                attempt += 1
+            except Exception as exc:
+                if emitted or attempt >= self.retries:
+                    raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+                log.warning("流式请求失败（尚未输出正文），第 %d 次重试：%s",
+                            attempt + 1, exc)
+                self._sleep_before_retry(attempt, None)
+                attempt += 1
+
+    def _stream_once(self, body: dict) -> Iterator[dict]:
         content: list[str] = []
         calls: dict[int, dict] = {}
+        usage = None
         try:
             with httpx.stream(
                     "POST", f"{self.base}/chat/completions",
@@ -395,8 +495,9 @@ class LlmClient:
                     json=body, timeout=self.timeout) as resp:
                 if resp.status_code != 200:
                     detail = resp.read().decode("utf-8", "replace")[:200]
-                    raise LlmUnavailable(
-                        f"模型服务返回 {resp.status_code}：{detail}")
+                    raise _LlmHttpError(
+                        f"模型服务返回 {resp.status_code}：{detail}",
+                        status=resp.status_code)
                 for raw in resp.iter_lines():
                     line = (raw or "").strip()
                     if not line or line.startswith(":"):
@@ -411,6 +512,10 @@ class LlmClient:
                         chunk = json.loads(line)
                     except (TypeError, ValueError):
                         continue
+                    if isinstance(chunk, dict) and isinstance(chunk.get("usage"), dict):
+                        # 支持 `stream_options.include_usage` 的服务会把用量放在
+                        # 最后一个 choices 为空的 chunk 里；不支持的就当没有。
+                        usage = chunk["usage"]
                     choices = chunk.get("choices") if isinstance(chunk, dict) else None
                     if not isinstance(choices, list) or not choices:
                         continue
@@ -448,11 +553,14 @@ class LlmClient:
             message = {"content": "".join(content)}
             if calls:
                 message["tool_calls"] = [calls[i] for i in sorted(calls)]
-            yield {"type": "completion", "message": message}
+            event = {"type": "completion", "message": message}
+            if isinstance(usage, dict):
+                event["usage"] = usage
+            yield event
         except LlmUnavailable:
             raise
         except Exception as exc:
-            raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+            raise _LlmHttpError(f"请求模型服务失败：{exc}") from exc
 
     def validate_chat(self, messages: list[dict]) -> None:
         """在开启流式响应前校验当前账号是否可用对话模型。"""
@@ -512,6 +620,266 @@ class LlmClient:
             raise
         except Exception as exc:                     # 连接中断 / 超时 / 解码失败
             raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+
+
+# =====================================================================
+#  异步客户端：对话 / 流式链路用（不占工作线程）
+# =====================================================================
+# 共享连接池：每个请求新建 AsyncClient 会丢掉 keep-alive，高并发时全是 TLS 握手。
+# 进程内只建一个；关闭时由 `server/lifecycle.py` 调 `close_async_clients()`。
+_ASYNC_CLIENT: httpx.AsyncClient | None = None
+_ASYNC_LOCK = threading.Lock()
+
+
+def _shared_async_client() -> httpx.AsyncClient:
+    global _ASYNC_CLIENT
+    with _ASYNC_LOCK:
+        if _ASYNC_CLIENT is None or _ASYNC_CLIENT.is_closed:
+            _ASYNC_CLIENT = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=100,
+                                    max_keepalive_connections=20),
+                timeout=None,          # 每次请求单独传 self.timeout
+            )
+        return _ASYNC_CLIENT
+
+
+async def close_async_clients() -> None:
+    """应用关闭时回收共享的异步 HTTP 连接池。"""
+    global _ASYNC_CLIENT
+    with _ASYNC_LOCK:
+        client, _ASYNC_CLIENT = _ASYNC_CLIENT, None
+    if client is not None:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
+
+
+class AsyncLlmClient(LlmClient):
+    """`LlmClient` 的异步版：配置解析、重试参数、错误归一化完全一致。
+
+    只实现对话 / 流式两条路径（`chat_completion` / `chat_completion_stream`）；
+    结构化 JSON（`chat_json`）仍走同步版（导出/报告合成在外围线程池里跑）。
+    流式吐过正文后不再重试，避免前端收到重复内容。
+    """
+
+    def __init__(self, config_file: Path | str | dict | None = None,
+                 overrides: dict | None = None, *, transport=None):
+        super().__init__(config_file, overrides)
+        self._transport = transport
+        self._own_client: httpx.AsyncClient | None = None
+        self.last_usage: dict | None = None
+
+    async def _client(self) -> httpx.AsyncClient:
+        if self._transport is None:
+            return _shared_async_client()
+        if self._own_client is None or self._own_client.is_closed:
+            self._own_client = httpx.AsyncClient(transport=self._transport,
+                                                 timeout=None)
+        return self._own_client
+
+    async def aclose(self) -> None:
+        """关闭测试注入的私有客户端（共享池由 `close_async_clients()` 管）。"""
+        if self._own_client is not None:
+            await self._own_client.aclose()
+            self._own_client = None
+
+    def _headers(self, *, stream: bool = False) -> dict:
+        headers = {"Authorization": "Bearer " + self.key,
+                   "Content-Type": "application/json"}
+        if stream:
+            headers["Accept"] = "text/event-stream"
+        return headers
+
+    async def _sleep_before_retry(self, attempt: int, resp=None) -> None:
+        delay = self.retry_backoff * (2 ** attempt)
+        header = None
+        if resp is not None:
+            try:
+                header = resp.headers.get("Retry-After")
+            except Exception:
+                header = None
+        if header:
+            try:
+                delay = max(delay, float(header))
+            except (TypeError, ValueError):
+                pass
+        if delay > 0:
+            await asyncio.sleep(min(delay, _MAX_RETRY_DELAY))
+
+    async def _post_payload(self, body: dict) -> dict:
+        client = await self._client()
+        attempt = 0
+        while True:
+            try:
+                resp = await client.post(
+                    f"{self.base}/chat/completions",
+                    headers=self._headers(), json=body, timeout=self.timeout)
+            except Exception as exc:
+                if attempt < self.retries:
+                    log.warning("请求模型服务失败（%s），第 %d 次重试", exc, attempt + 1)
+                    await self._sleep_before_retry(attempt)
+                    attempt += 1
+                    continue
+                raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+
+            if resp.status_code == 200:
+                break
+            if resp.status_code in _RETRY_STATUS and attempt < self.retries:
+                log.warning("模型服务返回 %s，第 %d 次重试",
+                            resp.status_code, attempt + 1)
+                await self._sleep_before_retry(attempt, resp)
+                attempt += 1
+                continue
+            raise LlmUnavailable(
+                f"模型服务返回 {resp.status_code}：{resp.text[:200]}")
+
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise LlmUnavailable(f"模型响应解析失败：{exc}") from exc
+        if isinstance(data, dict) and isinstance(data.get("usage"), dict):
+            self.last_usage = data["usage"]
+        else:
+            self.last_usage = None
+        return data
+
+    async def chat_completion(self, system: str, messages: list[dict], *,
+                              tools: list[dict] | None = None,
+                              temperature: float = 0.3) -> dict:
+        convo = self._convo(system, messages)
+        body = {"model": self.model, "messages": convo,
+                "temperature": temperature}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        data = await self._post_payload(body)
+        try:
+            message = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LlmUnavailable(f"模型响应解析失败：{exc}") from exc
+        if not isinstance(message, dict):
+            raise LlmUnavailable("模型响应格式不符")
+        return message
+
+    def chat_completion_stream(self, system: str, messages: list[dict], *,
+                               tools: list[dict] | None = None,
+                               temperature: float = 0.3) -> AsyncIterator[dict]:
+        """返回异步事件流（请求要等开始迭代才真正发出，与同步版一致）。"""
+        convo = self._convo(system, messages)
+        body = {"model": self.model, "messages": convo,
+                "temperature": temperature, "stream": True}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        return self._stream(body)
+
+    async def _stream(self, body: dict) -> AsyncIterator[dict]:
+        attempt = 0
+        while True:
+            emitted = False
+            try:
+                async for event in self._stream_once(body):
+                    if event.get("type") == "delta":
+                        emitted = True
+                    elif isinstance(event.get("usage"), dict):
+                        self.last_usage = event["usage"]
+                    yield event
+                return
+            except LlmUnavailable as exc:
+                status = getattr(exc, "status", None)
+                retryable = status is None or status in _RETRY_STATUS
+                if emitted or not retryable or attempt >= self.retries:
+                    raise
+                log.warning("异步流式请求失败（尚未输出正文），第 %d 次重试：%s",
+                            attempt + 1, exc)
+                await self._sleep_before_retry(attempt)
+                attempt += 1
+            except Exception as exc:
+                if emitted or attempt >= self.retries:
+                    raise LlmUnavailable(f"请求模型服务失败：{exc}") from exc
+                log.warning("异步流式请求失败（尚未输出正文），第 %d 次重试：%s",
+                            attempt + 1, exc)
+                await self._sleep_before_retry(attempt)
+                attempt += 1
+
+    async def _stream_once(self, body: dict) -> AsyncIterator[dict]:
+        client = await self._client()
+        content: list[str] = []
+        calls: dict[int, dict] = {}
+        usage = None
+        try:
+            async with client.stream(
+                    "POST", f"{self.base}/chat/completions",
+                    headers=self._headers(stream=True), json=body,
+                    timeout=self.timeout) as resp:
+                if resp.status_code != 200:
+                    raw = await resp.aread()
+                    detail = raw.decode("utf-8", "replace")[:200]
+                    raise _LlmHttpError(
+                        f"模型服务返回 {resp.status_code}：{detail}",
+                        status=resp.status_code)
+                async for raw_line in resp.aiter_lines():
+                    line = (raw_line or "").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if line.startswith("data:"):
+                        line = line[5:].strip()
+                    if not line:
+                        continue
+                    if line == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(line)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(chunk, dict) and isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices") if isinstance(chunk, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice.get("delta")
+                    if not isinstance(delta, dict):
+                        message = choice.get("message")
+                        delta = message if isinstance(message, dict) else {}
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        content.append(text)
+                        yield {"type": "delta", "text": text}
+                    for call in delta.get("tool_calls") or []:
+                        if not isinstance(call, dict):
+                            continue
+                        try:
+                            index = int(call.get("index", 0))
+                        except (TypeError, ValueError):
+                            continue
+                        row = calls.setdefault(index, {
+                            "id": "", "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        })
+                        if call.get("id"):
+                            row["id"] = str(call["id"])
+                        function = call.get("function")
+                        if isinstance(function, dict):
+                            if isinstance(function.get("name"), str):
+                                row["function"]["name"] += function["name"]
+                            arguments = function.get("arguments")
+                            if isinstance(arguments, str):
+                                row["function"]["arguments"] += arguments
+                            elif isinstance(arguments, dict):
+                                row["function"]["arguments"] = arguments
+            message = {"content": "".join(content)}
+            if calls:
+                message["tool_calls"] = [calls[i] for i in sorted(calls)]
+            event = {"type": "completion", "message": message}
+            if isinstance(usage, dict):
+                event["usage"] = usage
+            yield event
+        except LlmUnavailable:
+            raise
+        except Exception as exc:
+            raise _LlmHttpError(f"请求模型服务失败：{exc}") from exc
 
 
 # =====================================================================

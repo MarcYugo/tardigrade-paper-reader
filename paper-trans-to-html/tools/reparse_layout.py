@@ -37,7 +37,6 @@ from backend import pdf_parser                     # noqa: E402
 from backend.storage import build as build_storage  # noqa: E402
 
 DATA_DIR = BASE_DIR / "data"
-CONFIG_FILE = BASE_DIR / "config.json"
 
 
 def _formula_box_count(pages) -> int:
@@ -134,10 +133,10 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只解析对比，不写库")
     ap.add_argument("--backend", default=None,
                     choices=["auto", "surya", "unlimited_ocr", "pymupdf"],
-                    help="指定解析后端；不传则按 config.json / 环境变量(默认 auto)")
+                    help="指定解析后端；不传则按环境变量 / .env（默认 auto）")
     args = ap.parse_args()
 
-    store = build_storage(DATA_DIR, CONFIG_FILE)[0]
+    store = build_storage(DATA_DIR)[0]
     backend_name = getattr(store, "backend_name", "?")
 
     if args.list:

@@ -235,6 +235,11 @@ SKILL = Skill(
                  "工具：read_notes（取成对的原文 / 笔记 / 同页要点）+ run_python（沙盒执行）。"),
     system_prompt=_SYSTEM,
     tools=_TOOLS,
+    # 绘图代码动辄几十 KB，最多试 4 次；温度低一点，少即兴发挥
+    max_rounds=5,
+    max_calls=4,
+    max_per_round=2,
+    temperature=0.2,
 )
 
 
@@ -625,8 +630,7 @@ def run_note_out_image_agent(llm: LlmClient, *, export: dict,
     }]
     for _ in run_tool_loop(
             complete=blocking_completion(llm), system=SKILL.system_prompt,
-            messages=messages, skill=SKILL, execute_tool=execute_tool,
-            max_rounds=5, max_calls=4, max_per_round=2, temperature=0.2):
+            messages=messages, skill=SKILL, execute_tool=execute_tool):
         pass
     if png is None:
         detail = f"：{last_error}" if last_error else "，请调整提示词后重试"

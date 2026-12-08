@@ -1,5 +1,3 @@
-import json
-
 from backend.auth import AuthStore
 from backend.pdf_parser.options import load_options
 
@@ -17,20 +15,17 @@ def test_parser_backend_preferences_are_saved_per_account(tmp_path):
     assert reopened.get_prefs("bob")["parser"]["backend"] == "pymupdf"
 
 
-def test_account_backend_overrides_installation_default(tmp_path):
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"parser": {"backend": "surya"}}), encoding="utf-8")
+def test_account_backend_overrides_builtin_default(monkeypatch):
+    monkeypatch.delenv("PDF_PARSER_BACKEND", raising=False)
 
-    options, _ = load_options(config, account_options={"backend": "unlimited_ocr"})
+    options, _ = load_options(account_options={"backend": "unlimited_ocr"})
 
     assert options["backend"] == "unlimited_ocr"
 
 
 def test_environment_backend_overrides_account_setting(tmp_path, monkeypatch):
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"parser": {"backend": "surya"}}), encoding="utf-8")
     monkeypatch.setenv("PDF_PARSER_BACKEND", "pymupdf")
 
-    options, _ = load_options(config, account_options={"backend": "unlimited_ocr"})
+    options, _ = load_options(account_options={"backend": "unlimited_ocr"})
 
     assert options["backend"] == "pymupdf"

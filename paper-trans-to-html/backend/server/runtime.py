@@ -13,7 +13,7 @@ import logging
 
 from ..db import mongo
 from ..storage import build as build_storage, rebuild as rebuild_storage
-from .config import CONFIG_FILE, DATA_DIR
+from .config import DATA_DIR
 
 
 log = logging.getLogger("uvicorn.error")
@@ -29,7 +29,7 @@ comm = None                 # 通信桥 supervisor（启停见 lifecycle.py）
 def load() -> None:
     """按 `APP_STORAGE` / MongoDB 连通性装配存储三件套（进程启动时一次）。"""
     global store, auth, settings, storage_backend, storage_info
-    store, auth, settings, storage_backend, storage_info = build_storage(DATA_DIR, CONFIG_FILE)
+    store, auth, settings, storage_backend, storage_info = build_storage(DATA_DIR)
     if storage_backend == "mongo":
         log.info("数据存储：MongoDB %s / 库 %s（配置来源 %s）",
                  mongo.cfg["host"] + (":" + mongo.cfg["port"] if mongo.cfg.get("port") else ""),
@@ -43,7 +43,7 @@ def rebuild() -> str:
     """重新探测并热切换存储后端，返回切换后的后端名（失败时抛 StorageUnavailable）。"""
     global store, auth, settings, storage_backend, storage_info
     before = storage_backend
-    store, auth, settings, storage_backend, storage_info = rebuild_storage(DATA_DIR, CONFIG_FILE)
+    store, auth, settings, storage_backend, storage_info = rebuild_storage(DATA_DIR)
     log.info("数据存储已切换：%s → %s", before, storage_backend)
     return storage_backend
 

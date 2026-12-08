@@ -30,17 +30,26 @@
 | 事件 | 含义 |
 | --- | --- |
 | `{"type":"delta","text":…}` | 助手正文增量 |
-| `{"type":"tool","name":…,"status":"running"｜"done"｜"error","message":…}` | 工具状态 |
+| `{"type":"tool","name":…,"call_id":…,"status":"running"｜"done"｜"error","message":…,"duration_ms":…}` | 工具状态（`call_id` 对应 `tool_call.id`） |
 | `{"type":"action","action":{…}}` | 工具结果里带的前端动作（写卡片 / 跳转…） |
 | `{"type":"confirmation","confirmation":{…}}` | 结束时仍待用户确认的动作（技能自行决定怎么发） |
+| `{"type":"usage","usage":…,"round":n,"total_usage":…}` | 上游返回用量时才有；调用方可以不转发 |
 """
 from __future__ import annotations
 
+import inspect
 import json
+import logging
+import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator
+from functools import partial
+from typing import Any, AsyncIterator, Callable, Iterator
+
+import anyio
 
 from .llm import LlmUnavailable
+
+log = logging.getLogger(__name__)
 
 
 # =====================================================================
@@ -48,13 +57,17 @@ from .llm import LlmUnavailable
 # =====================================================================
 @dataclass(frozen=True)
 class Skill:
-    """一个技能：系统提示词 + 工具声明。
+    """一个技能：系统提示词 + 工具声明 + **循环策略**。
 
     技能本身**不含循环**：循环在 `run_tool_loop()` 里，工具执行器由调用方注入
     （HTTP 层要管权限 / 落库，纯数据层要管状态，两边各管各的）。
 
     `tools` 用 OpenAI `tools` 参数的原样结构（`[{"type":"function","function":{…}}]`），
     工具名从声明里自动解析，循环据此拒绝技能没声明的工具调用。
+
+    策略字段（`max_rounds` / `max_calls` / …）就是 `run_tool_loop()` 的默认值：
+    技能自己声明「最多跑几轮、允许多少次调用、正文留多长、温度多少」，
+    调用方不用再重复传参，也不会出现四份一模一样的 `MAX_TOOL_*` 常量。
     """
 
     name: str
@@ -62,6 +75,14 @@ class Skill:
     description: str
     system_prompt: str = ""
     tools: tuple[dict, ...] = field(default_factory=tuple)
+    # ---- 循环策略（run_tool_loop 的默认值；调用方显式传参仍可覆盖）----
+    max_rounds: int = 5
+    max_calls: int = 12
+    max_per_round: int = 0            # 0 = 不限制单轮并行调用数
+    max_chars: int = 0                # 0 = 不限制正文长度
+    max_tool_result_chars: int = 8000  # 单条 tool 消息正文上限（0 = 不限制）
+    temperature: float = 0.3
+    final_reply: bool = False         # 轮数/次数用尽后是否再要一段不带工具的收尾
 
     @property
     def tool_names(self) -> frozenset[str]:
@@ -153,6 +174,7 @@ def balanced_history(msgs: list[dict]) -> list[dict]:
 #  LLM 适配器：把两种客户端折成同一种「事件流」
 # =====================================================================
 Completion = Callable[[str, list[dict], list[dict], float], Iterator[dict]]
+AsyncCompletion = Callable[[str, list[dict], list[dict], float], AsyncIterator[dict]]
 
 
 def stream_completion(translator) -> Completion:
@@ -160,11 +182,28 @@ def stream_completion(translator) -> Completion:
 
     原样透传 `delta` / `completion` 两种事件；校验（没配 Key / 没内容）仍在
     第一次迭代时抛出 `LlmUnavailable`，与拆分前一致。
+
+    请求前同样过 `balanced_history()`：对话历史是从库里读出来的，多进程 / 旧版本
+    遗留下来的 ``tool_calls`` 缺失配对也会在这里被修掉，不至于第一个请求就 400。
     """
     def complete(system: str, messages: list[dict], tools: list[dict],
                  temperature: float) -> Iterator[dict]:
         yield from translator.chat_completion_stream(
-            system, list(messages), tools=tools or None,
+            system, balanced_history(list(messages)), tools=tools or None,
+            temperature=temperature)
+    return complete
+
+
+def stream_completion_async(translator) -> AsyncCompletion:
+    """异步流式适配器：`Translator.chat_completion_stream_async` → 异步事件流。
+
+    与同步版一样先过 `balanced_history()`；`complete(...)` 返回的是异步迭代器，
+    校验（没配 Key / 没内容）在取迭代器时就已抛出，接口层能先把错误变成 503。
+    """
+    def complete(system: str, messages: list[dict], tools: list[dict],
+                 temperature: float) -> AsyncIterator[dict]:
+        return translator.chat_completion_stream_async(
+            system, balanced_history(list(messages)), tools=tools or None,
             temperature=temperature)
     return complete
 
@@ -174,13 +213,18 @@ def blocking_completion(llm) -> Completion:
 
     每次请求前都过一遍 `balanced_history()`：这是历史上踩过的 400
     （`insufficient tool messages following tool_calls message`）的兜底。
+    `usage`（如果客户端支持）随 completion 事件一并带出，循环据此统计 token。
     """
     def complete(system: str, messages: list[dict], tools: list[dict],
                  temperature: float) -> Iterator[dict]:
         message = llm.chat_completion(
             system, balanced_history(list(messages)), tools=tools or None,
             temperature=temperature)
-        yield {"type": "completion", "message": message}
+        event = {"type": "completion", "message": message}
+        usage = getattr(llm, "last_usage", None)
+        if isinstance(usage, dict):
+            event["usage"] = usage
+        yield event
     return complete
 
 
@@ -202,27 +246,162 @@ def _call_args(call: dict) -> dict:
     return args
 
 
+# ---- 工具参数校验 ------------------------------------------------------
+# 工具声明里写了 `required` / `type` / `enum` / `maxLength` / `minimum` / `maximum` /
+# `additionalProperties`，但模型并不保证遵守。这里做一次**最小**校验：不引入
+# jsonschema 依赖，只查最常被违反的几项，让工具实现少写一堆 isinstance 防御。
+_JSON_TYPES: dict[str, Callable[[Any], bool]] = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+    "null": lambda v: v is None,
+}
+
+
+def validate_tool_args(spec: dict, args: dict) -> str:
+    """按工具声明的 `parameters` 校验参数；返回空串表示通过。
+
+    只覆盖「模型最容易写错、且写错会直接抛异常」的几类：必填、类型、枚举、
+    字符串长度、数值上下界、是否允许多余字段。更复杂的嵌套结构交给工具自己。
+    """
+    fn = spec.get("function") if isinstance(spec, dict) else None
+    params = fn.get("parameters") if isinstance(fn, dict) else None
+    if not isinstance(params, dict):
+        return ""
+    props = params.get("properties")
+    props = props if isinstance(props, dict) else {}
+    required = params.get("required")
+    for key in required if isinstance(required, list) else []:
+        if key not in args:
+            return f"缺少必填参数 {key}"
+    strict = params.get("additionalProperties") is False
+    for key, value in args.items():
+        field = props.get(key)
+        if not isinstance(field, dict):
+            if strict:
+                return f"不支持的参数 {key}"
+            continue
+        expected = field.get("type")
+        check = _JSON_TYPES.get(expected) if isinstance(expected, str) else None
+        if check is not None and not check(value):
+            return f"参数 {key} 类型应为 {expected}"
+        enum = field.get("enum")
+        if isinstance(enum, list) and value not in enum:
+            return f"参数 {key} 只能是 {' / '.join(str(x) for x in enum)}"
+        if isinstance(value, str):
+            limit = field.get("maxLength")
+            if isinstance(limit, int) and limit > 0 and len(value) > limit:
+                return f"参数 {key} 超过长度上限 {limit}"
+        if isinstance(value, int) and not isinstance(value, bool):
+            low, high = field.get("minimum"), field.get("maximum")
+            if isinstance(low, int) and value < low:
+                return f"参数 {key} 不能小于 {low}"
+            if isinstance(high, int) and value > high:
+                return f"参数 {key} 不能大于 {high}"
+    return ""
+
+
+# ---- 工具结果截断 ------------------------------------------------------
+def _shrink_result(value: Any, *, max_str: int = 800, max_items: int = 20) -> Any:
+    """递归缩短工具结果：长字符串截断、长数组只留前几项（尽量保留结构）。"""
+    if isinstance(value, str):
+        return value if len(value) <= max_str else value[:max_str] + "…"
+    if isinstance(value, list):
+        return [_shrink_result(v, max_str=max_str, max_items=max_items)
+                for v in value[:max_items]]
+    if isinstance(value, dict):
+        return {k: _shrink_result(v, max_str=max_str, max_items=max_items)
+                for k, v in value.items()}
+    return value
+
+
+def tool_content(result: dict, limit: int) -> str:
+    """把工具结果写成 `tool` 消息正文；超过 `limit` 时先精简，再不行只留摘要。
+
+    工具结果会原样进对话历史，`read_notes` 这类工具一次能回几十条笔记 ——
+    不设上限的话，几轮之后上下文就会被撑爆（还可能是无效的 token 花费）。
+    """
+    text = json.dumps(result, ensure_ascii=False)
+    if not limit or len(text) <= limit:
+        return text
+    text = json.dumps(_shrink_result(result), ensure_ascii=False)
+    if len(text) <= limit:
+        return text
+    summary = {
+        "ok": result.get("ok"),
+        "truncated": True,
+        "message": str(result.get("message") or "")[:400],
+        "note": (f"工具结果超过 {limit} 字符，已截断；"
+                 "请缩小范围（如 page / limit）后重试。"),
+    }
+    return json.dumps(summary, ensure_ascii=False)
+
+
+def _merge_usage(total: dict, usage: Any) -> dict:
+    """把一轮的 `usage` 累加进总量（只累加数字字段）。"""
+    if not isinstance(usage, dict):
+        return total
+    for key, value in usage.items():
+        if isinstance(value, int) and not isinstance(value, bool):
+            total[key] = total.get(key, 0) + value
+    return total
+
+
+def _specs_by_name(skill: Skill) -> dict[str, dict]:
+    """工具名 → 工具声明（用于按声明校验参数）。"""
+    out: dict[str, dict] = {}
+    for spec in skill.tool_specs():
+        fn = spec.get("function") if isinstance(spec, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name:
+            out[name] = spec
+    return out
+
+
 def run_tool_loop(*, complete: Completion, system: str, messages: list[dict],
-                  skill: Skill, execute_tool=None, max_rounds: int = 5,
-                  max_calls: int = 12, max_per_round: int = 0,
-                  max_chars: int = 0, temperature: float = 0.3,
-                  final_reply: bool = False) -> Iterator[dict]:
+                  skill: Skill, execute_tool=None,
+                  max_rounds: int | None = None, max_calls: int | None = None,
+                  max_per_round: int | None = None,
+                  max_chars: int | None = None,
+                  max_tool_result_chars: int | None = None,
+                  temperature: float | None = None,
+                  final_reply: bool | None = None) -> Iterator[dict]:
     """跑一轮（多回合）工具调用，yield 正文增量、工具状态与页面动作。
 
     参数：
 
     * `complete`：`stream_completion()` / `blocking_completion()` 产出的适配器；
     * `system` / `messages`：初始上下文（技能自己的提示词 + 业务拼好的消息）；
-    * `skill`：用哪个技能（决定 `tools` 与「哪些工具名合法」）；
+    * `skill`：用哪个技能（决定 `tools`、合法工具名，以及下面的默认策略）；
     * `execute_tool(name, args)`：工具执行器，返回 `{ok, message?, action?, confirmation?}`；
-    * `max_rounds` / `max_calls` / `max_per_round`：轮数、总调用次数、单轮并行调用上限
-      （0 表示不限制）；
-    * `max_chars`：正文保留长度上限（0 表示不限制），防止模型跑飞；
-    * `final_reply`：轮数用尽后是否再让模型**不带工具**说一段收尾（否则直接结束）。
+    * 其余策略参数（`max_rounds` / `max_calls` / `max_per_round` / `max_chars` /
+      `max_tool_result_chars` / `temperature` / `final_reply`）默认取 `skill` 上的声明，
+      传了才覆盖 —— 调用方不必再重复一份「这个技能最多跑几轮」。
+
+    事件（除正文与工具状态外）：
+
+    * `{"type":"tool", ...}` 带 `call_id`（与 `tool_call.id` 对应）与 `duration_ms`；
+    * `{"type":"usage","usage":…,"round":n,"total_usage":…}` 只有上游返回用量时才发，
+      调用方可以不转发（`server/ai_chat.py` 会汇总进 `done` 帧）。
     """
+    max_rounds = skill.max_rounds if max_rounds is None else max_rounds
+    max_calls = skill.max_calls if max_calls is None else max_calls
+    max_per_round = skill.max_per_round if max_per_round is None else max_per_round
+    max_chars = skill.max_chars if max_chars is None else max_chars
+    max_tool_result_chars = (skill.max_tool_result_chars
+                             if max_tool_result_chars is None
+                             else max_tool_result_chars)
+    temperature = skill.temperature if temperature is None else temperature
+    final_reply = skill.final_reply if final_reply is None else final_reply
+
     msgs = list(messages or [])
+    specs = _specs_by_name(skill)
     used = 0
     calls_made = 0
+    total_usage: dict = {}
     pending: dict | None = None
 
     def take(text: Any) -> str:
@@ -235,8 +414,9 @@ def run_tool_loop(*, complete: Completion, system: str, messages: list[dict],
         return piece
 
     ended_clean = False
-    for _ in range(max(1, int(max_rounds))):
+    for round_no in range(max(1, int(max_rounds))):
         response = None
+        usage = None
         parts: list[str] = []
         for event in complete(system, msgs, skill.tool_specs(), temperature):
             if not isinstance(event, dict):
@@ -249,8 +429,13 @@ def run_tool_loop(*, complete: Completion, system: str, messages: list[dict],
                     yield {"type": "delta", "text": piece}
             elif kind == "completion":
                 response = event.get("message")
+                usage = event.get("usage")
         if not isinstance(response, dict):
             raise LlmUnavailable("模型没有返回有效的对话结果")
+        if isinstance(usage, dict):
+            _merge_usage(total_usage, usage)
+            yield {"type": "usage", "usage": usage, "round": round_no + 1,
+                   "total_usage": dict(total_usage)}
 
         calls = sanitize_tool_calls(response.get("tool_calls"))
         if not calls:
@@ -265,32 +450,44 @@ def run_tool_loop(*, complete: Completion, system: str, messages: list[dict],
                      "tool_calls": calls})
         for call in calls:
             name = _call_name(call)
+            call_id = str(call.get("id") or "")
             if name not in skill.tool_names:
                 result = {"ok": False, "message": "不支持的工具"}
             elif calls_made >= int(max_calls):
                 result = {"ok": False, "message": "本轮工具调用次数已达上限"}
             else:
                 calls_made += 1
-                yield {"type": "tool", "name": name, "status": "running"}
+                started = time.monotonic()
+                yield {"type": "tool", "name": name, "call_id": call_id,
+                       "status": "running"}
                 try:
                     args = _call_args(call)
-                    result = (execute_tool(name, args) if execute_tool
-                              else {"ok": False, "message": "工具不可用"})
+                    problem = validate_tool_args(specs.get(name) or {}, args)
+                    if problem:
+                        result = {"ok": False,
+                                  "message": f"工具参数不合法：{problem}"}
+                    else:
+                        result = (execute_tool(name, args) if execute_tool
+                                  else {"ok": False, "message": "工具不可用"})
                 except (json.JSONDecodeError, TypeError, ValueError) as exc:
                     result = {"ok": False, "message": f"工具参数无效：{exc}"}
+                except Exception as exc:      # 工具内部异常不该打断整轮对话
+                    log.warning("工具 %s 执行失败：%s", name, exc, exc_info=True)
+                    result = {"ok": False, "message": f"工具执行失败：{exc}"}
                 if not isinstance(result, dict):
-                    raise LlmUnavailable("工具执行返回了无效结果")
+                    result = {"ok": False, "message": "工具返回了无效结果"}
                 action = result.get("action")
                 if isinstance(action, dict):
                     yield {"type": "action", "action": action}
                 confirmation = result.get("confirmation")
                 if isinstance(confirmation, dict):
                     pending = confirmation
-                yield {"type": "tool", "name": name,
+                yield {"type": "tool", "name": name, "call_id": call_id,
                        "status": "done" if result.get("ok") else "error",
-                       "message": str(result.get("message") or "")[:500]}
+                       "message": str(result.get("message") or "")[:500],
+                       "duration_ms": int((time.monotonic() - started) * 1000)}
             msgs.append({"role": "tool", "tool_call_id": call["id"],
-                         "content": json.dumps(result, ensure_ascii=False)})
+                         "content": tool_content(result, int(max_tool_result_chars))})
         if calls_made >= int(max_calls):
             break
 
@@ -303,12 +500,165 @@ def run_tool_loop(*, complete: Completion, system: str, messages: list[dict],
     if final_reply:
         # 调用次数耗尽后仍让模型给用户一段自然语言总结，而不是暴露工具协议。
         for event in complete(system, msgs, [], temperature):
-            if not isinstance(event, dict) or event.get("type") != "delta":
+            if not isinstance(event, dict):
                 continue
-            piece = take(event.get("text"))
-            if piece:
-                yield {"type": "delta", "text": piece}
+            if event.get("type") == "delta":
+                piece = take(event.get("text"))
+                if piece:
+                    yield {"type": "delta", "text": piece}
+            elif isinstance(event.get("usage"), dict):
+                _merge_usage(total_usage, event.get("usage"))
+                yield {"type": "usage", "usage": event.get("usage"),
+                       "round": 0, "total_usage": dict(total_usage)}
 
 
-__all__ = ["Skill", "run_tool_loop", "stream_completion", "blocking_completion",
-           "sanitize_tool_calls", "balanced_history"]
+async def _execute_tool_async(execute_tool, name: str, args: dict) -> Any:
+    """执行一个工具：异步执行器直接 await，同步执行器丢进线程池。"""
+    if execute_tool is None:
+        return {"ok": False, "message": "工具不可用"}
+    call = getattr(execute_tool, "__call__", None)
+    if inspect.iscoroutinefunction(execute_tool) or inspect.iscoroutinefunction(call):
+        return await execute_tool(name, args)
+    # 同步工具（数据库 / 文件 / CPU）：绝不能直接在事件循环里跑
+    return await anyio.to_thread.run_sync(partial(execute_tool, name, args))
+
+
+async def run_tool_loop_async(*, complete: AsyncCompletion, system: str,
+                              messages: list[dict], skill: Skill,
+                              execute_tool=None,
+                              max_rounds: int | None = None,
+                              max_calls: int | None = None,
+                              max_per_round: int | None = None,
+                              max_chars: int | None = None,
+                              max_tool_result_chars: int | None = None,
+                              temperature: float | None = None,
+                              final_reply: bool | None = None) -> AsyncIterator[dict]:
+    """`run_tool_loop()` 的异步版：事件契约、策略默认值、校验/截断完全一致。
+
+    区别只有两点：`complete` 返回**异步**迭代器；工具执行器可以是 `async def`
+    （同步执行器会被自动放进线程池，避免阻塞事件循环）。
+    """
+    max_rounds = skill.max_rounds if max_rounds is None else max_rounds
+    max_calls = skill.max_calls if max_calls is None else max_calls
+    max_per_round = skill.max_per_round if max_per_round is None else max_per_round
+    max_chars = skill.max_chars if max_chars is None else max_chars
+    max_tool_result_chars = (skill.max_tool_result_chars
+                             if max_tool_result_chars is None
+                             else max_tool_result_chars)
+    temperature = skill.temperature if temperature is None else temperature
+    final_reply = skill.final_reply if final_reply is None else final_reply
+
+    msgs = list(messages or [])
+    specs = _specs_by_name(skill)
+    used = 0
+    calls_made = 0
+    total_usage: dict = {}
+    pending: dict | None = None
+
+    def take(text: Any) -> str:
+        nonlocal used
+        piece = str(text or "")
+        if max_chars:
+            piece = piece[:max(0, max_chars - used)]
+        used += len(piece)
+        return piece
+
+    ended_clean = False
+    for round_no in range(max(1, int(max_rounds))):
+        response = None
+        usage = None
+        parts: list[str] = []
+        async for event in complete(system, msgs, skill.tool_specs(), temperature):
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind == "delta":
+                piece = take(event.get("text"))
+                if piece:
+                    parts.append(piece)
+                    yield {"type": "delta", "text": piece}
+            elif kind == "completion":
+                response = event.get("message")
+                usage = event.get("usage")
+        if not isinstance(response, dict):
+            raise LlmUnavailable("模型没有返回有效的对话结果")
+        if isinstance(usage, dict):
+            _merge_usage(total_usage, usage)
+            yield {"type": "usage", "usage": usage, "round": round_no + 1,
+                   "total_usage": dict(total_usage)}
+
+        calls = sanitize_tool_calls(response.get("tool_calls"))
+        if not calls:
+            ended_clean = True
+            break
+        if max_per_round and len(calls) > int(max_per_round):
+            raise LlmUnavailable("模型返回的工具调用数超出限制")
+
+        msgs.append({"role": "assistant",
+                     "content": "".join(parts) or None,
+                     "tool_calls": calls})
+        for call in calls:
+            name = _call_name(call)
+            call_id = str(call.get("id") or "")
+            if name not in skill.tool_names:
+                result = {"ok": False, "message": "不支持的工具"}
+            elif calls_made >= int(max_calls):
+                result = {"ok": False, "message": "本轮工具调用次数已达上限"}
+            else:
+                calls_made += 1
+                started = time.monotonic()
+                yield {"type": "tool", "name": name, "call_id": call_id,
+                       "status": "running"}
+                try:
+                    args = _call_args(call)
+                    problem = validate_tool_args(specs.get(name) or {}, args)
+                    if problem:
+                        result = {"ok": False,
+                                  "message": f"工具参数不合法：{problem}"}
+                    else:
+                        result = await _execute_tool_async(execute_tool, name, args)
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    result = {"ok": False, "message": f"工具参数无效：{exc}"}
+                except Exception as exc:      # 工具内部异常不该打断整轮对话
+                    log.warning("工具 %s 执行失败：%s", name, exc, exc_info=True)
+                    result = {"ok": False, "message": f"工具执行失败：{exc}"}
+                if not isinstance(result, dict):
+                    result = {"ok": False, "message": "工具返回了无效结果"}
+                action = result.get("action")
+                if isinstance(action, dict):
+                    yield {"type": "action", "action": action}
+                confirmation = result.get("confirmation")
+                if isinstance(confirmation, dict):
+                    pending = confirmation
+                yield {"type": "tool", "name": name, "call_id": call_id,
+                       "status": "done" if result.get("ok") else "error",
+                       "message": str(result.get("message") or "")[:500],
+                       "duration_ms": int((time.monotonic() - started) * 1000)}
+            msgs.append({"role": "tool", "tool_call_id": call["id"],
+                         "content": tool_content(result, int(max_tool_result_chars))})
+        if calls_made >= int(max_calls):
+            break
+
+    if ended_clean:
+        if pending:
+            yield {"type": "confirmation", "confirmation": pending}
+        return
+
+    if final_reply:
+        async for event in complete(system, msgs, [], temperature):
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "delta":
+                piece = take(event.get("text"))
+                if piece:
+                    yield {"type": "delta", "text": piece}
+            elif isinstance(event.get("usage"), dict):
+                _merge_usage(total_usage, event.get("usage"))
+                yield {"type": "usage", "usage": event.get("usage"),
+                       "round": 0, "total_usage": dict(total_usage)}
+
+
+__all__ = ["Skill", "run_tool_loop", "run_tool_loop_async",
+           "stream_completion", "stream_completion_async",
+           "blocking_completion", "sanitize_tool_calls", "balanced_history",
+           "validate_tool_args", "tool_content"]

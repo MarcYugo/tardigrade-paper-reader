@@ -8,18 +8,19 @@
 
 环境变量：`APP_HOST` / `APP_PORT`（命令行参数优先），方便 docker/ 里直接调。
 """
-import os
 import sys
 
 import uvicorn
+
+from backend.envfile import env_value
 
 
 def main() -> None:
     args = sys.argv[1:]
     reload = "--reload" in args
 
-    host = os.environ.get("APP_HOST", "127.0.0.1")
-    port = int(os.environ.get("APP_PORT", "8000"))
+    host = env_value("APP_HOST") or "127.0.0.1"
+    port = int(env_value("APP_PORT") or "8000")
     if "--host" in args:
         host = args[args.index("--host") + 1]
     if "--port" in args:

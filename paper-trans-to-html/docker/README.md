@@ -10,7 +10,7 @@
 | `Dockerfile` | 应用镜像：python:3.11-slim + 依赖 + 代码，非 root 用户运行 |
 | `docker-compose.yml` | 应用服务定义：端口、环境变量、数据卷、健康检查、网络 |
 | `.env.example` | 可覆盖的配置（端口 / 存储后端 / 是否允许注册 / 默认 LLM），复制成 `.env` 生效 |
-| `../.dockerignore` | 构建上下文排除项（`data/`、`config.json`、`mongo_configuration/.env` 不进镜像） |
+| `../.dockerignore` | 构建上下文排除项（`data/`、`.env`、`mongo_configuration/.env` 不进镜像） |
 
 ## 2. 启动
 
@@ -97,14 +97,12 @@ APP_STORAGE=json docker compose up -d --build     # 数据落在 paper-app-data 
 
 ## 7. 注意事项
 
-- 镜像里**不含** `config.json` 与 `mongo_configuration/.env`（避免把密钥打进镜像）。要用项目里的
-  `config.json`（含 `deepseek_api_key`、`parser` 段）请把 compose 里那行挂载取消注释 —— 
-  宿主机上该文件必须先存在，否则 Docker 会建出一个同名目录；**不要加 `:ro`**（网页里保存
-  解析后端 / LLM Key 时要写回它），属主给 uid 1000：
-  `touch ../config.json && sudo chown 1000:1000 ../config.json`。
-  不挂载也能跑，但网页里改的解析后端只存在容器内，`docker compose up -d --build` 重建后会回到默认。
+- 镜像里**不含** `.env` 与 `mongo_configuration/.env`（避免把密钥打进镜像）。应用配置写在项目根
+  `.env`（含 `DEEPSEEK_API_KEY`、`PDF_PARSER_*` 等），compose 的 `env_file` 会自动注入容器；
+  宿主上文件不存在也不报错（`required: false`）。想临时覆盖某个值，也可以直接写 `docker/.env`
+  （compose 用它做 `${…}` 插值）。
 - 解析后端面板切换不生效时，先看页面上的 `⚠️ 已设置环境变量 PDF_PARSER_BACKEND` 提示：
-  环境变量优先级高于 `config.json`，删掉 `docker/.env` 里的那行再 `docker compose up -d` 重建即可。
+  环境变量优先级高于账号设置，删掉 `docker/.env` 或项目根 `.env` 里的那行再 `docker compose up -d` 重建即可。
 - `data/` 目录用的是**命名卷**，所以不会出现宿主机权限问题；要用目录挂载见第 4 节。
 - 服务默认只绑 `127.0.0.1`，容器与宿主机一致：**别直接暴露到公网**；要对外请加 HTTPS 反向代理，
   并把 `ALLOW_SIGNUP` 设为 `0`。

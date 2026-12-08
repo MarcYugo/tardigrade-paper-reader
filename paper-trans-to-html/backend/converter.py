@@ -29,7 +29,7 @@ def convert(store: Store, doc_id: str, pdf_path: Path, source_name: str,
     """转换一份 PDF → 版式文档 + 阅读记录，返回记录元数据(meta)。
 
     `owner` = 归属账号：论文按账号隔离，列表/打开都会按它过滤。
-    解析后端按账号设置 / config.json / 环境变量（默认 auto）：
+    解析后端按账号设置 / 环境变量 `.env`（默认 auto）：
       * auto / pymupdf：**本地解析方案** —— PyMuPDF
         文字层 + texify 公式 + OXR 版面（D-FINE）/ SLANet 表格 + 插图提取（前端按
         `parser === "pymupdf"` 逐行绝对定位渲染），依赖/模型缺失时直接报错；

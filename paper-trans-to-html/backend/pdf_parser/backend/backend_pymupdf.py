@@ -136,8 +136,8 @@ def local_status() -> dict:
         missing.append("models/SLANet_plus/")
 
     if missing:
-        message = ("缺少 " + "、".join(missing) + "；请按 local_parse_pipeline/README.md "
-                   "安装依赖并运行 bash download.sh 下载模型")
+        message = ("缺少模型/依赖：请到 local_parse_pipeline 子文件夹运行 "
+                   "bash download.sh 下载模型")
     else:
         message = "本地模型与依赖已就绪"
     return {

@@ -102,5 +102,6 @@ async def api_translate(request: Request, payload: dict = Body(...)):
             else:
                 failed.append(t["id"])          # 服务没给结果 → 可重试，别标记 noZh
         if updates:
-            runtime.store.set_translations(doc_id, updates)
+            # 带 lang：Mongo 版要按「语言 + 文本」反查到具体块，才能把译文写进那一页
+            runtime.store.set_translations(doc_id, updates, lang=lang)
     return {"results": results, "skipped": skipped, "failed": failed}

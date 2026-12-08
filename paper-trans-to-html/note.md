@@ -4,11 +4,11 @@
 
 ## 功能
 
-1. **登录验证 + 首次配置**：每个功能页面（首页/阅读页）都要先登录；服务端用中间件把未登录的页面请求 302 到登录页、接口请求返回 401（前端自动跳登录），不是只靠前端藏页面。**首次使用没有任何账号时**，登录页会引导「创建管理员账号」→ 接着引导「设置 LLM 服务（服务地址 / API Key / 模型）」并自带「测试连接」，填完即生效；可点「稍后配置」跳过。配置入口也常驻在右上角「⚙ 设置」（LLM 服务 / 翻译目标语言 / 存储与 OCR / 账号四个页签），**每个账号的 LLM 配置是各自一份**（地址/Key/模型），与论文数据一样隔离；同一个账号还能**保留最多 3 套不同服务的配置**（比如官方 + 中转化 + 本地 Ollama），在设置里一键切换。
+1. **登录验证 + 首次配置**：每个功能页面（首页/阅读页）都要先登录；服务端用中间件把未登录的页面请求 302 到登录页、接口请求返回 401（前端自动跳登录），不是只靠前端藏页面。**首次使用没有任何账号时**，登录页会引导「创建管理员账号」→ 接着引导「设置 LLM 服务（服务地址 / API Key / 模型）」并自带「测试连接」，填完即生效；可点「稍后配置」跳过。配置入口也常驻在右上角「⚙ 设置」（LLM 服务 / 翻译目标语言 / 存储与 OCR / 账号四个页签），**每个账号的 LLM 配置是各自一份**（地址/Key/模型），与论文数据一样隔离；同一个账号还能**保留最多 3 套不同服务的配置**（比如官方 + 中转化 + 本地 Ollama），在设置里一键切换。**服务类型用二维矩阵卡片选**（DeepSeek / OpenAI / Anthropic / xAI Grok / 通义千问 Qwen / OpenAI 兼容服务 / Google 免费兜底，每格是该服务商的官方标志），换服务商时**自动带出它的预置 Base URL 与模型**，卡片副标题显示当前实际的「域名 · 模型」。
    - **多账号 / 切换账号**：登录页本身就有「登录 / 注册新账号」两个页签 —— **不登录也能注册**（默认开启，见 `ALLOW_SIGNUP`）、也能直接换另一个账号登录（登录页的「使用其他账号登录 →」会清空输入框，避开浏览器回填）；右上角头像 →「账号」页签可以查看全部账号（含各自论文数）、新增账号、删除其他账号（可选是否连论文一起删）。**切换账号有两种方式**：点列表里的某个账号（整行可点，登录页会把**账号名自动填好**，只需输密码），或用「切换账号（退出登录）」按钮。**论文数据按账号隔离**，各账号互不可见（详见下方「数据存储」与功能 8）。
    - **注销账号（自助删除）**：同一个「账号」页签底部有「⚠️ 注销当前账号」——需重输**当前密码 + 用户名**并二次确认，之后账号与它名下的**全部论文数据**（版式数据/高亮/笔记/译文/图片）一起永久删除、无法恢复，随后自动退出到登录页。若注销的是最后一个账号，服务会回到「首次使用 · 创建管理员账号」状态。
 2. **版式还原**：文字块与图片按原 PDF 坐标/字号/字体/颜色重建；每条文字行还会自动按 PDF 线框适配宽度，双栏/紧排时不会因字体宽度差异而侵入中间空隙造成文字重合。
-3. **图片与公式识别有三个可用后端**：`pymupdf`/`auto` = **本地解析方案**（PyMuPDF 文字层 + `local_parse_pipeline` 的 texify 公式识别、OXR（D-FINE）版面分析定位表格/插图、SLANet_plus 表格转 HTML、矢量图/位图提取，前端逐行绝对定位渲染）；`surya` = 整页 OCR（文字 / 公式 `<math>`→LaTeX / 插图裁图全部来自 Surya 2，前端按 Surya 数据独立渲染）；`unlimited_ocr` = 整页 OCR（文字 / 公式 LaTeX / 表格 / 插图裁图全部来自 Unlimited-OCR，前端按它自己的数据独立渲染）。
+3. **图片与公式识别有三个可用后端**：`pymupdf` = **本地解析方案**（PyMuPDF 文字层 + `local_parse_pipeline` 的 texify 公式识别、OXR（D-FINE）版面分析定位表格/插图、SLANet_plus 表格转 HTML、矢量图/位图提取，前端逐行绝对定位渲染），`auto` = 自动挑选能连通的后端（本地 → Surya → Unlimited-OCR）；`surya` = 整页 OCR（文字 / 公式 `<math>`→LaTeX / 插图裁图全部来自 Surya 2，前端按 Surya 数据独立渲染）；`unlimited_ocr` = 整页 OCR（文字 / 公式 LaTeX / 表格 / 插图裁图全部来自 Unlimited-OCR，前端按它自己的数据独立渲染）。
 4. **翻译（非实时，目标语言可切换）**：
    - **目标语言跟账号走**：「⚙ 设置 → LLM 服务 → 翻译目标语言」可选 12 种语言（简繁中文、英、日、韩、法、德、西、葡、俄、阿、印地），存在 `users.prefs.target_lang`；译文缓存按「语言 + 文本」分开存（`translate.cache_key()`），换语言不会命中旧语言的译文，切回来仍在；换语言后阅读页会自动清掉旧语言的译文重新拉取。
    - 点击任意句子 → “译本段”，在**该段之后**显示整段目标语言译文，并自动把后续版式内容顶开、不遮挡；
@@ -103,7 +103,7 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
 │   ├── db.py           模块六 · MongoDB 连接层(连接参数读 mongo_configuration/.env 或环境变量)
 │   ├── mongo_store.py  模块七 · MongoDB 存储实现(集合/索引/各存储后端)
 │   ├── storage.py      存储装配(按 APP_STORAGE 选 MongoDB 或本地 JSON 回退)
-│   ├── settings.py     模块五 · 运行时设置(LLM 地址/Key/模型，每账号最多 3 套；译文目标语言；学术库 Key；绘图沙盒地址)
+│   ├── settings.py     模块五 · 运行时设置(LLM 服务类型 deepseek/openai/anthropic/grok/qwen/custom/google、地址/Key/模型，每账号最多 3 套；译文目标语言；学术库 Key；绘图沙盒地址)
 │   ├── pdf_parser/     模块一 · 文档解析(PDF → 版式布局数据；文字版式 = PyMuPDF / Surya 2 / Unlimited-OCR)
 │   │   ├── __init__.py              门面：设计说明 + 对外接口(parse_pdf / status) + 内部名字再导出
 │   │   ├── options.py               解析配置 / OCR 服务探测 / status()
@@ -198,10 +198,10 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
 │   │   ├── r2-ai.js     AI 阅读与笔记整理面板（流式对话 + 工具状态）
 │   │   └── r2-refs.js   引用跳转：正文引用标记 + 参考文献卡片
 │   ├── checks/        自检页（_refs_check / _surya_check / _unlimited_check）
-│   ├── logo/          图标
+│   ├── logo/          图标（`logo/provider/` 下是各服务商的官方标志 SVG，服务类型矩阵用）
 │   └── vendor/katex/  内置 KaTeX（离线可用）
 ├── run.py                启动入口（uvicorn backend.server.app:app）
-├── config.example.json   翻译服务 + PDF 解析配置示例
+├── .env.example         翻译服务 + PDF 解析配置示例（复制为 .env 生效）
 ├── mongo_configuration/  MongoDB 的 docker compose + 连接参数(.env) + 使用说明
 ├── data/                 运行时数据（连上 MongoDB 后基本只是个上传临时目录）
 │   ├── tmp/               上传的 PDF 临时文件（转完即删）
@@ -248,9 +248,9 @@ python -m venv .venv
 .venv/Scripts/activate          # Windows；Linux/macOS 用 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 2.(可选) 先在配置文件里配翻译服务
-cp config.example.json config.json      # Windows: copy config.example.json config.json
-#    在 config.json 填 deepseek_api_key；或安装 deep-translator 走免费 Google 兜底
+# 2.(可选) 先在 .env 里配翻译服务
+cp .env.example .env                    # Windows: copy .env.example .env
+#    在 .env 填 DEEPSEEK_API_KEY；或安装 deep-translator 走免费 Google 兜底
 #    也可以只设环境变量 DEEPSEEK_API_KEY —— 不配也行，首次登录时在网页里填
 
 # 3. 启动
@@ -264,7 +264,7 @@ python run.py
    保存后立即生效；也可以点「稍后配置，先进入」先跳过；
 3. 之后每次进首页/阅读页都先登录；登录成功才进得去。
 
-> 已有 `config.json` 或环境变量时，这两步会**预填当前生效值**，不填也能直接进（沿用原配置）。
+> 已有 `.env` 或环境变量时，这两步会**预填当前生效值**，不填也能直接进（沿用原配置）。
 > 配置入口也常驻在页面右上角：`⚙ 设置`（LLM 服务 / 翻译目标语言 / 存储与 OCR / 账号）、`退出`。
 
 ## 登录与 LLM 服务配置
@@ -286,17 +286,30 @@ python run.py
 | 优先级 | 来源 | 说明 |
 | --- | --- | --- |
 | 1 | **本账号设置** | 右上角「⚙ 设置 → LLM 服务」保存的值；只对该账号生效，别的账号看不到也用不到 |
-| 2 | 环境变量 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `TRANSLATOR_BACKEND` |
-| 3 | `config.json` | **安装级默认**（兼容旧配置，所有账号共享的后备） |
-| 4 | 内置默认 | DeepSeek 官方地址 + `deepseek-chat` |
+| 2 | 环境变量 / `.env` | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `LLM_BACKEND` |
+| 3 | 内置默认 | DeepSeek 官方地址 + `deepseek-chat`（网页里新建配置时的**预置值**是 `deepseek-flash`，见下表） |
 
-> 举例：A 账号存了自己的 Key，B 账号没存 —— B 用的是环境变量/`config.json` 的安装级默认，**绝不会用到 A 的 Key**。
-> 设置面板会直接写明“属于账号 xxx”和“Key 来源：本账号配置 / config.json（安装级默认）”，一眼能看出当前用的是谁的。
+> 举例：A 账号存了自己的 Key，B 账号没存 —— B 用的是环境变量 / `.env` 的安装级默认，**绝不会用到 A 的 Key**。
+> 设置面板会直接写明“属于账号 xxx”和“Key 来源：本账号配置 / 环境变量”，一眼能看出当前用的是谁的。
 > 升级自旧版（那时 LLM 配置是全局一份）时，那份配置会**自动归给最早创建的账号**（启动日志会写 “已把旧版全局 LLM 配置归给账号 X”），其它账号重新填即可。
 
-服务类型可选 `DeepSeek` / `OpenAI` / `OpenAI 兼容服务(自建/中转)` / `Google 免费兜底(无需 Key)`；
+服务类型可选 **DeepSeek / OpenAI / Anthropic (Claude) / xAI Grok / 通义千问 Qwen / OpenAI 兼容服务(自建/中转) / Google 免费兜底(无需 Key)**；
 只要不是“免费兜底”，都会按 **OpenAI 兼容的 `POST {base_url}/chat/completions`** 调用，因此 vLLM、Ollama、各类中转都只需改地址与模型名。
 API Key 只存在服务端，接口返回一律是打码串（`sk-4****8cca`）。
+
+- 服务类型在设置里是**二维矩阵**（每格 = 官方标志 + 简称，悬停看全称与地址，见 `frontend/logo/provider/`），不再是一行一条的下拉列表；
+- 选中某个服务商会**自动带出它的预置地址与模型**（只补空，不覆盖已保存的自定义地址）；
+- 收起卡片的副标题显示**当前实际的「域名 · 模型」**（如 `api.deepseek.com · deepseek-flash`），而不是写死的默认值。
+
+| 服务类型 | 预置 Base URL | 预置模型 |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` | `claude-sonnet-4-5` |
+| xAI Grok | `https://api.x.ai/v1` | `grok-4` |
+| 通义千问 Qwen | `https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1` | `qwen3.8-flash` |
+| OpenAI 兼容服务 | 空（占位 `https://your-endpoint/v1`） | 空 |
+| Google 免费兜底 | 不需要（地址 / 模型栏自动隐藏） | — |
 
 同一个「⚙ 设置」弹窗里还有两个**跟账号走**的选项：
 
@@ -311,7 +324,7 @@ API Key 只存在服务端，接口返回一律是打码串（`sk-4****8cca`）�
 - 每套配置 =「服务类型 / 服务地址 / API Key / 模型」+ 一个可选的名字（如“官方”“中转化”“本地 Ollama”）；
 - **保存** 会写进当前选中的那套，并把它设为**当前生效**；点 **＋ 新建** 再填一套（最多 3 套，够了就先删一套）；
 - **切换使用** 一键把选中的那套设为当前生效（不改写内容），下拉里标有「（使用中）」的即是正在用的；
-- **删除** 只删这一套；删的若是正在用的那套，会自动切到剩下的一套；**3 套都删光**就回落到环境变量 / `config.json` 的安装级默认；
+- **删除** 只删这一套；删的若是正在用的那套，会自动切到剩下的一套；**3 套都删光**就回落到环境变量 / `.env` 的安装级默认；
 - 「测试连接」会按**所选那套**已保存的 Key/地址/模型试一次（页面只显示打码串，不填也能测）。
 
 存储上就是一个账号记录里的 `prefs.llm = {profiles: [...], active_id, provider, base_url, model, api_key}`：
@@ -424,21 +437,114 @@ compose 目录改名了也不用改代码，还可以用 `MONGO_ENV_FILE=/path/t
 
 ### 集合划分
 
-| 集合 | 内容 |
+存储实现见 `backend/mongo_store.py`（本地 JSON 回退 `records.Store` 的接口与之完全一致，
+只是把「集合」换成 `data/` 下的 json 文件）。
+
+| 集合 | `_id` | 内容 |
+| --- | --- | --- |
+| `records` | `doc_id` | 论文元数据 / 阅读进度 / 状态（原 `records.json`）。**`owner` = 归属账号，论文按账号隔离**；共享名单 `shared: [{user, perm, by, at}]`；非所有者的进度在 `reading: {用户: {…}}`，**所有者自己的进度仍在顶层**（`progress` / `last_page` / `last_pos` / `last_read_at`，`last_pos = {pi, ratio}` 用于精确回位）；目录 `toc` / `toc_source`（`pdf` / `llm`）/ `toc_at`；AI 整理与对话 `ai` |
+| `documents` | `doc_id` | **论文卡片**（`schema=2`）：`meta` = 原 `doc.json` 除 `pages` 外的全部字段（title/source/num_pages/page_w/page_h/parser/parser_info/warnings/formula_action…）+ `page_count` + `rev` / `pages_rev` + 高亮 `highlights` |
+| `doc_pages` | `"<doc_id>\|<pi:05d>"` | **一页一条**：`page` = 单页版式（w/h/texts/images/links…）；`tr` = 该页译文 `{语言: {block_id: {v, h}}}` |
+| `notes` | 随机字符串 | 笔记，**一条一个文档**（增删改都是单文档原子操作）。文内笔记在 `(doc, block_id)` 上有**唯一索引**（同一句重复添加 = 更新，`block_id` 是句子 key `<块 id>#<句号>`）；自由笔记 `kind="free"` 没有 `block_id`，所以该唯一索引是 **partial**（只对 `block_id` 为字符串的行生效），否则第二条自由笔记会撞键。`by` = 写它的账号，共享论文里前端据此标作者 |
+| `seltrans` | `"<doc_id>\|<key>"` | 「所选句译文」卡片 `{doc, key, item_id, si_from, text}` —— 卡片的正文与锚点存这里，**刷新 / 重新登录后自动恢复**（片段译文的 key 是片段文本哈希，不在「块 → 译文」映射里，必须单独存锚点） |
+| `refcheck` | `doc_id` | 导出侧参考文献核验缓存：Agent 导出前联网核验整张参考文献表，结果按论文存一份，下次导出直接复用 |
+| `refverify` | `doc_id` | 阅读页「📚 文献核验」结果：每条参考文献的链接、信任程度、三态状态（按条目原文指纹逐条对齐，见 `backend/ref_verify.py`） |
+| `images.files` / `images.chunks` | `"<doc_id>/<fname>"` | **插图本体**（GridFS 桶 `images`）：服务重启 / 重建容器 / 换机器都不丢，备份一条 `mongodump` 连图带走；前端仍用 `/api/doc/{id}/img/{fname}` 取图 |
+| `users` | 用户名（小写） | 账号（口令 PBKDF2 加盐哈希）；`prefs` 存该账号的偏好与配置 —— `prefs.llm`（最多 3 套 `profiles` + `active_id`）、`prefs.target_lang`、`prefs.parser.backend`、`prefs.scholar`、`prefs.sandbox`、`prefs.hl_colors`、`prefs.show_zh`、`prefs.theme` |
+| `transfer_keys` | 用户名（小写） | **转交 Key**：`keys = [{id, name, key_hash, key_masked, created_at, last_used_at, uses}]`，**只存摘要**（`keydigest.py`）；与网关 `agent_comm_service` 共用这个集合，索引名也用它建的 `keys_key_hash` |
+| `sessions` | 会话 token | 登录会话，`expire_at` 上有 TTL 索引自动过期 |
+| `settings` | `"llm"` | **旧版**全局 LLM 配置；现在只在升级时读一次（自动归给最早创建的账号），不再写入 |
+
+**已废弃的集合**（只为兼容老数据保留，读到就懒迁移，之后不再写入）：
+
+| 集合 | 现在迁到哪 |
 | --- | --- |
-| `records` | 论文元数据/阅读进度/状态（原先的 `records.json`）；**`owner` 字段 = 归属账号，论文按账号隔离**，索引建在 `(owner, last_read_at)` 上。共享信息也在这一行里：`shared: [{user, perm, by, at}]`（权限名单）、`reading: {用户: {progress,…}}`（非所有者的阅读进度）。阅读进度含 `last_pos`（`{pi, ratio}` = 第几页 + 页内比例，覆盖写）用于精确回位；目录存在 `toc` / `toc_source`（`pdf` / `llm`）/ `toc_at`；AI 整理与对话存在 `ai` |
-| `documents` | 版式数据（原先的 `doc.json`，放在 `doc` 子字段） |
-| `highlights` / `notes` | 高亮 / 笔记：**一条一个文档**，增删改都是单文档原子操作（笔记在 `(doc, block_id)` 上有唯一索引，同一句重复添加=更新）；笔记还带 `by`（写它的账号），共享论文里前端据此标作者 |
-| `translations` | 译文缓存：**一段一条**（`{doc, h, zh}`，`h` 是「目标语言 + 文本」的哈希），可按论文统计/清理；换语言不会命中旧语言的缓存 |
-| `images.files` / `images.chunks` | **插图本体**（GridFS 桶）：`_id = "<doc_id>/<fname>"`，`metadata.doc_id` 上建了索引。插图也进库，服务重启/重建容器/换机器都不会丢，前端仍用 `/api/doc/{id}/img/{fname}` 取图（接口内部改成从存储后端读字节） |
-| `seltrans` | 「所选句译文」卡片（`{doc, key, item_id, si_from, text}`）—— 卡片的正文与锚点存这里，**刷新/重新登录后会自动恢复**（片段译文的 key 是片段文本哈希，不在 `translations`→块 的映射里，所以必须单独存锚点） |
-| `users` | 账号（口令 PBKDF2 加盐哈希）；`prefs` 子字段存该账号的偏好与配置 —— `prefs.llm`（该账号的 LLM 配置，含最多 3 套可切换的 `profiles` 与当前生效的 `active_id`）、`prefs.target_lang`（译文目标语言）、`prefs.parser.backend`（解析后端）、`prefs.scholar`（学术库 Key：OpenAlex / Semantic Scholar / 邮箱）、`prefs.sandbox`（Agent 笔记图片的绘图沙盒地址）、`prefs.hl_colors`（自定义高亮色）、`prefs.show_zh`（显示译文开关）、`prefs.theme`（`light` / `dark`） |
-| `sessions` | 登录会话（带 TTL 索引自动过期） |
-| `settings` | **旧版**全局 LLM 配置（`_id="llm"`）；现在只在升级时读一次（自动归给最早创建的账号），不再写入 |
+| `highlights` | `documents.highlights`（首次读这篇时整篇搬过去并删旧数据） |
+| `translations` | `doc_pages.tr`（首次读这篇时按「文本 + 语言」反查块，写进对应页后删旧数据） |
+
+迁移不需要停机跑脚本：`_highlights_of()` / `_migrate_translations()` 在**第一次读到那篇论文时**就地完成。
 
 插图与其它数据一样**存在库里**（`images` 是 GridFS 桶），所以备份只需一条 `mongodump`，
 不用再单独打包 `data/docs/`；磁盘上的 `data/docs/<id>/images/` 只在「回退本地 JSON」时使用
 （Mongo 模式下读图时仍兼容留在磁盘上的老图片，迁移前不迁移都能看）。
+
+### 版式存储结构（schema 2）
+
+`documents` 一篇一条存「卡片 + 元信息」，`doc_pages` 一页一条存版式本体 —— 重解析时只重写真的变了的页，
+读某一页也不用把整篇拉下来。实际落库的形状：
+
+```jsonc
+// documents —— 一篇一条（提交点）
+{
+  "_id": "<doc_id>",
+  "schema": 2,
+  "rev": 1796474798694080032,          // 本次版式写入的版本号
+  "pages_rev": 1796474798694080032,    // 「页已写完」的提交点；与 rev 相同才算完整
+  "page_count": 29,
+  "meta": { "id": "...", "title": "...", "source": "TTT.pdf", "num_pages": 29,
+            "page_w": 612.0, "page_h": 792.0, "parser": "unlimited_ocr",
+            "parser_info": { ... }, "warnings": [ ... ], "formula_action": "unlimited_ocr" },
+  "highlights": { "p3b4#1": { "color": "yellow", "at": "2026-12-05T20:47:27" } }
+}
+
+// doc_pages —— 一页一条（_id 零填充，字典序 = 页序，按区间取页不用排序）
+{
+  "_id": "<doc_id>|00002",
+  "doc": "<doc_id>",
+  "pi": 2,
+  "hash": "09c373843668",              // 单页内容指纹：没变的页重解析时原样跳过
+  "rev": 1796474798696021195,
+  "page": { "w": 612.0, "h": 792.0, "texts": [...], "images": [...], "links": [...] },
+  "tr": { "zh-CN": { "p3b1": { "v": "译文", "h": "<缓存键>" } },
+          "de":    { "p3b1": { "v": "Übersetzung", "h": "<缓存键>" } } }
+}
+```
+
+几个必须遵守的不变式：
+
+* `meta` **不含 `pages`**；`page_count` = 实际页数，`pages_rev == rev` 表示页与元信息是一次提交。
+* `tr` 的键是**句子 key**（`<块 id>#<句号>`，与高亮 / 笔记同口径），值是 `{v: 译文, h: 缓存键}`；
+  `h = sha1(版式块文本)`（默认语言 zh-CN）或 `sha1(语言 + 文本)`（其它语言，见 `translate.cache_key`），
+  文本取「带 `$latex$` 公式」那份（`block_copy_text` / `page_formula_copies`）。块文本一变 `h` 就对不上，
+  旧译文不会被误用。
+* 高亮 / 笔记的 `block_id` 同样是句子 key（`"p3b4#1"` = 块 `p3b4` 的第 1 句），不是纯块 id。
+
+### 写入、缓存与索引
+
+* **写版式**（`save_doc`）：① 逐页算指纹 `hash`，只对变了的页 `$set` upsert（`$set` 不碰 `tr`）；
+  ② 删掉页数变少后多出来的尾页；③ 最后写 `documents`（`schema` / `rev` / `meta` / `page_count` /
+  `pages_rev`，并 `$unset` 旧 schema 1 的整篇 `doc`）—— 这一步是提交点，失败重跑即可。
+* **读版式**（`read_doc`）：内存 LRU 缓存最近 6 篇 / 约 256MB；每次读先用**轻查询只取 `rev`**
+  比对缓存，不一致才重读全量 —— 重解析、迁移脚本、另一个 worker/实例写了库，本进程**下一次请求
+  自动生效**，不用重启或手清缓存。`rev` 只随版式内容变化，加高亮 / 写译文不会刷掉整篇缓存。
+* **写译文**（`set_translations`）：上层给的是 `{缓存键: 译文}`，这里读一遍版式块，按
+  `cache_key(文本, 语言)` 反查出「第几页 + 哪个块」，再 `$set tr.<语言>.<block_id>`（单字段原子写）。
+* **高亮 / 计数**：高亮是 `documents.highlights.<block_id>` 单字段 `$set` / `$unset`（不同块并发互不影响）；
+  `records.highlights` / `records.notes` 用 `$inc` 只加减本次实际变化量。
+* **阅读进度**：所有者写 `records` 顶层；共享者写 `reading.<用户名>`（`$set` 该用户 / 撤销共享时 `$unset`），
+  两个用户同时存进度不会互相覆盖；用户名含 `.`（字段路径分隔符）时退化为整份写入。
+* **删论文**（`delete`）：先删 `doc_pages` 与各子集合，再删 `documents`，最后删 `records` ——
+  中途失败时记录还在，重试能接着删完，不会留下没人再删的孤儿数据。
+
+索引（`ensure_indexes()` 启动时建，幂等）：
+
+| 集合 | 索引 | 用途 |
+| --- | --- | --- |
+| `records` | `(owner, last_read_at -1)`、`(owner, created_at -1)` | 首页按账号列表 |
+| `records` | `(shared.user)` | 「别人共享给我的论文」 |
+| `doc_pages` | `(doc, pi)` **unique** | 按篇顺序取页 / 防重页 |
+| `notes` | `(doc, block_id)` **unique + partial**（`block_id: {$type:"string"}`） | 一句一条笔记，自由笔记不受约束 |
+| `notes` | `(doc, created_at)` | 按论文取笔记并排序 |
+| `seltrans` | `(doc)` | 按论文取 / 清所选句译文卡片 |
+| `translations`（废弃） | `(doc)` | 仅给尚未迁移的老数据用 |
+| `images.chunks` | `(files_id, n)` **unique** | GridFS 读取 |
+| `images.files` | `(metadata.doc_id)` | 按论文批量删图 / 列图 |
+| `transfer_keys` | `keys.key_hash`（名为 `keys_key_hash`） | 与网关共用集合，索引名必须一致 |
+| `sessions` | `expire_at`（TTL） | 会话自动过期 |
+
+> `_ensure_index()` 会处理「同 key 不同索引名」的冲突（Mongo 报 code 85/86，直接抛会让服务起不来）：
+> 语义选项（`unique` / `sparse` / `partialFilterExpression`）相同就算成功，不同则先 drop 再重建，
+> 免得代码以为加了约束、实际还是老索引。
 
 ### 连不上数据库时：回退 + 一键重连
 
@@ -494,7 +600,7 @@ cd ../docker && docker compose up -d --build     # ② 再起应用，打开 htt
 两份 compose 共用网络 `paper-mongo-net`，应用通过服务名 `mongo` 连库，**看到的是同一份数据**；
 插图等运行时文件放在命名卷 `paper-app-data`（容器内 `/app/data`）；用 MongoDB 时插图其实存在库里，
 这个卷主要装上传临时文件与回退模式的数据。详见 `docker/README.md`
-（环境变量、数据卷、挂载 `config.json`、回退模式、注意事项都写在里面）。
+（环境变量、数据卷、`.env` 配置、回退模式、注意事项都写在里面）。
 
 ## 快速自检(可选)
 
@@ -514,7 +620,8 @@ python -m unittest tests.test_refs # 只跑引用：编号/作者-年份、标�
 
 ## 文档解析后端（本地解析方案 / Surya 2 / Unlimited-OCR）
 
-> `auto` / `pymupdf` 两个取值都走**本地解析方案**：
+> `auto` 会按“**优先能连通**”自动挑选后端：本地解析方案 → Surya 2 → Unlimited-OCR，
+> 都不可用才回落到本地并报错；`pymupdf` 则固定走**本地解析方案**：
 > PyMuPDF 文字层 + `local_parse_pipeline.process_pages()`（texify 公式识别、
 > OXR（D-FINE）版面分析定位表格/插图、SLANet_plus 表格转 HTML、矢量图/位图提取）。前端按
 > `parser === "pymupdf"` 逐行绝对定位渲染，公式用页面级 `.fbox` 覆盖层（KaTeX，
@@ -525,14 +632,15 @@ python -m unittest tests.test_refs # 只跑引用：编号/作者-年份、标�
 > `rot`（CSS 旋转角）/ `ox`·`oy`（未旋转时的左上角）/ `rw`·`rh`（未旋转时的宽高），
 > 前端用 `transform: rotate()` 摆回去；这些行不参与按句切块，整块带 `vertical: True`。
 
-解析服务参数由 `config.json` 的 `parser` 段控制（环境变量优先于配置文件）；解析后端
+解析服务参数由环境变量 / `.env` 控制（完整清单见仓库根 `.env.example`，选项名与变量名的对应见
+`backend/pdf_parser/options.py::_ENV_KEYS`）；解析后端
 可在网页「⚙ 设置 → 存储 / OCR」中按账号切换并保存到账号偏好
-（`users.prefs.parser.backend`）。未单独设置时沿用 `config.json` 默认值，
+（`users.prefs.parser.backend`）。未单独设置时沿用环境变量默认值，
 `PDF_PARSER_BACKEND` 环境变量优先于账号选择：
 
 | 配置 | 说明 |
 | --- | --- |
-| `backend` | `pymupdf` / `auto`(默认) = **本地解析方案**（PyMuPDF + `local_parse_pipeline`，依赖与模型见 `backend/pdf_parser/local_parse_pipeline/`）；`surya` = 整页 OCR（文字/公式 `<math>`→LaTeX/插图全部来自 Surya 2，前端按 `parser === "surya"` 独立渲染，需本机装 `surya-ocr` 客户端）；`unlimited_ocr` = 整页 OCR（文字/公式 LaTeX/表格/插图全部来自 Unlimited-OCR，前端按 `parser === "unlimited_ocr"` 独立渲染）。未知值会按 `auto` 处理并记一条 warning |
+| `backend` | `pymupdf` = **本地解析方案**（PyMuPDF + `local_parse_pipeline`，依赖与模型见 `backend/pdf_parser/local_parse_pipeline/`）；`auto`(默认) = 自动挑能连通的后端（本地 → Surya → Unlimited-OCR）；`surya` = 整页 OCR（文字/公式 `<math>`→LaTeX/插图全部来自 Surya 2，前端按 `parser === "surya"` 独立渲染，需本机装 `surya-ocr` 客户端）；`unlimited_ocr` = 整页 OCR（文字/公式 LaTeX/表格/插图全部来自 Unlimited-OCR，前端按 `parser === "unlimited_ocr"` 独立渲染）。未知值会按 `auto` 处理并记一条 warning |
 | `local_device` | 本地方案推理设备：空/`auto` = 自动（cuda > mps > cpu），也可填 `cpu` / `cuda` / `mps` |
 | `local_dpi` | 本地方案公式框裁剪的渲染 dpi（默认 300） |
 | `local_padding` | 公式框裁剪四周外扩（pt，默认 2.0） |
@@ -544,12 +652,12 @@ python -m unittest tests.test_refs # 只跑引用：编号/作者-年份、标�
 | `surya_url` | Surya 推理服务地址，默认 `http://127.0.0.1:8060/v1`（服务端见仓库根 `surya_doc_parse_service/`） |
 | `surya_backend` | 服务端类型：`llamacpp`(默认) / `vllm` |
 | `unlimited_ocr_url` | Unlimited-OCR 推理服务地址，默认 `http://127.0.0.1:9010/v1`（服务端见仓库根 `unlimited_ocr_service/`） |
-| （在线兜底） | `backend=unlimited_ocr` 时**本地服务没配置 / 没起来会自动改用在线解析**（百度智能云「文档解析（Unlimited-OCR）」，异步提交 + 轮询，按页计费）；**网页设置面板不新增项**，凭据写在 `config.json` 的 `parser` 段（`unlimited_ocr_online_api_key` / `unlimited_ocr_online_secret_key`），也可用环境变量 `UNLIMITED_OCR_ONLINE_API_KEY` / `UNLIMITED_OCR_ONLINE_SECRET_KEY` 覆盖；需要排障时可用 `unlimited_ocr_route`（或 `UNLIMITED_OCR_ROUTE`）填 `local` / `online` 强制指定（默认 `auto`）。实际走的哪条记在 `doc.json` 的 `parser_info.unlimited_ocr_route` |
+| （在线兜底） | `backend=unlimited_ocr` 时**本地服务没配置 / 没起来会自动改用在线解析**（百度智能云「文档解析（Unlimited-OCR）」，异步提交 + 轮询，按页计费）；**网页设置面板不新增项**，凭据写在 `.env` 的 `UNLIMITED_OCR_ONLINE_API_KEY` / `UNLIMITED_OCR_ONLINE_SECRET_KEY`；需要排障时可用 `UNLIMITED_OCR_ROUTE` 填 `local` / `online` 强制指定（默认 `auto`）。实际走的哪条记在 `doc.json` 的 `parser_info.unlimited_ocr_route` |
 | `unlimited_ocr_model` | 请求用的模型名（要和服务端 served-model-name 对得上），默认 `Unlimited-OCR` |
 | `unlimited_ocr_timeout` | 单页请求超时秒数（默认 600） |
 | `unlimited_ocr_api_key` | 服务端设了 `VLLM_API_KEY` 时才需要，默认空 |
 | `paddle_url` / `paddle_model` / `paddle_prompt` / `paddle_max_tokens` / `paddle_timeout` / `paddle_api_key` / `paddle_ocr_math` | **已删除**：PaddleOCR-VL 的旧客户端与配对链路已随代码移除（本次起**不再被读取、不再被识别**）；键与 compose 里的 `PADDLE_OCR_*` 环境变量保留，仅作历史记录 |
-| `dpi` | 页面渲染分辨率，读取 `config.json` 的 `parser.dpi`（示例值 150）；越大越慢，可按模型对目标 PDF 的识别表现调整 |
+| `dpi` | 页面渲染分辨率，对应 `PDF_PARSER_DPI`（默认 150）；越大越慢，可按模型对目标 PDF 的识别表现调整 |
 | `image_dpi` | **插图裁剪**的独立渲染分辨率（`parser.image_dpi`，0=与 `dpi` 相同）。只影响插图清晰度：对该页按更高 dpi 重渲一次再裁，OCR 速度与版式坐标不变；建议 300 左右 |
 | `image_labels` | 视为插图的检测类别，默认 `Picture/Figure/Diagram/ChemicalBlock` |
 | `keep_html` | 是否把 block 的 HTML(表格/公式)写进 `doc.json`；Surya 后端渲染需要 html，始终保留（旧配置项仍被读取但不再影响两条新链路） |
@@ -559,11 +667,15 @@ python -m unittest tests.test_refs # 只跑引用：编号/作者-年份、标�
 | `text_in_image_overlap` | 判定“整行落在插图里”的覆盖率阈值，默认 `0.6`(60%) |
 
 环境变量：`PDF_PARSER_BACKEND`、`SURYA_INFERENCE_URL`、`SURYA_INFERENCE_BACKEND`、
-`UNLIMITED_OCR_URL`、`UNLIMITED_OCR_MODEL`、`UNLIMITED_OCR_TIMEOUT`、`UNLIMITED_OCR_API_KEY`、`PDF_PARSER_DPI`、`PDF_PARSER_IMAGE_DPI`、
-`PDF_PARSER_DROP_TEXT_IN_IMAGES`；`PADDLE_OCR_*` 已随代码删除（键若保留仅作历史记录，不再被读取）。
+`UNLIMITED_OCR_URL`、`UNLIMITED_OCR_MODEL`、`UNLIMITED_OCR_TIMEOUT`、`UNLIMITED_OCR_API_KEY`、
+`UNLIMITED_OCR_ROUTE`、`UNLIMITED_OCR_ONLINE_API_KEY`、`UNLIMITED_OCR_ONLINE_SECRET_KEY`、
+`PDF_PARSER_DPI`、`PDF_PARSER_IMAGE_DPI`、`PDF_PARSER_IMAGE_LABELS`、`PDF_PARSER_IMAGE_PAD`、
+`PDF_PARSER_MIN_IMAGE_SIZE`、`PDF_PARSER_KEEP_HTML`、`PDF_PARSER_FALLBACK`、
+`PDF_PARSER_DROP_TEXT_IN_IMAGES`、`PDF_PARSER_TEXT_IN_IMAGE_OVERLAP`、`LOCAL_PARSER_*`（完整清单详见 `.env.example`）；
+`PADDLE_OCR_*` 已随代码删除（键若保留仅作历史记录，不再被读取）。
 设置面板会显示**实际生效**的后端以及 Surya 与 Unlimited-OCR 的就绪状态。
 
-优先级是 `parse_pdf(backend=...)` > 环境变量 `PDF_PARSER_BACKEND` > `config.json`，**但环境变量只在
+优先级是 `parse_pdf(backend=...)` > 环境变量 / `.env` 的 `PDF_PARSER_BACKEND` > 账号偏好 > 内置默认，**但环境变量只在
 真的设了非空值时才参与**（空字符串=没设）。Docker 部署下 compose 默认**不再**注入这个变量，所以面板
 里切换即时生效；要强制锁定后端才在 `docker/.env` 里写 `PDF_PARSER_BACKEND=...` —— 此时面板里保存的
 值会被覆盖（页面上会给出提示）。
@@ -984,7 +1096,7 @@ KaTeX 只在需要时**懒加载**（先判断文档里有没有 `formula_boxes`
 > 选中同一份 PDF（或用 `python tools/reparse_layout.py <doc_id> 原PDF`），公式才会被渲染。
 > 注意 `relink_images.py` **只补插图**、不刷新版式，别拿它当重解析用。
 
-> 已删除：PaddleOCR-VL 的旧客户端与配对链路已随代码移除；`config.json` 里的 `paddle_*`
+> 已删除：PaddleOCR-VL 的旧客户端与配对链路已随代码移除；旧 `config.json` 里的 `paddle_*`
 > 与 compose 里的 `PADDLE_OCR_*` 不再被读取（键若保留仅作历史记录）。
 > `paddle_ocr_doc_parse_service/` 是独立的 OCR 服务，与本应用不再对接。
 
@@ -1063,7 +1175,7 @@ cd docker && docker compose up -d --build
 - **Unlimited-OCR 同理**：app 容器默认用 `UNLIMITED_OCR_URL=http://host.docker.internal:9010/v1` 连宿主机上的 `unlimited_ocr_service`（宿主端口 9010）；接进同一网络则改成 `http://<服务名>:9010/v1`。它同样没有本机客户端依赖（只需 PyMuPDF，镜像里已有）。
 - PaddleOCR-VL 的 `PADDLE_OCR_*` 环境变量保留在 compose 里，但对应的客户端与配对链路已随代码删除、不再被读取（键保留仅作历史记录）。
 - 只想要 PyMuPDF 的瘦镜像（不要 torch，约省 1GB）：把 `requirements.txt` 里 torch/torchvision/`surya-ocr` 三行拆到单独的 `requirements-surya.txt`，镜像里只装核心依赖即可。
-- **容器内没有 `config.json`**（`Dockerfile` 只 `COPY config.example.json`），`parser` 段靠上面的环境变量注入；想用文件配置就取消 `docker-compose.yml` 里 `../config.json:/app/config.json:ro` 那行注释（宿主机上该文件必须已存在，否则会被建成同名目录）。
+- **容器内配置全部来自环境变量 / `.env`**（`.dockerignore` 已排除 `.env`）；compose 通过 `env_file` 注入项目根 `.env` 与 `mongo_configuration/.env`，解析参数按需在 `.env` 里加 `PDF_PARSER_*` / `LOCAL_PARSER_*`。
 - 排障入口：网页右上角「⚙ 设置 → 存储 / OCR」会显示**实际生效**的后端和原因；解析产物 `doc.json` 的 `warnings` 也会写明回退原因。
 
 验证与排障：
@@ -1090,7 +1202,7 @@ curl http://127.0.0.1:8000/api/config        # 查看解析后端/服务就绪�
 - 底部居中的**页码可以点**：直接输入页号按 `回车` 跳到该页（`Esc` 取消）；页码超出范围会提示并留在原页。滚动时它会自动跟着更新。
 - **首屏只加载前几页**：打开阅读页先只看得到的那几页（默认 3 页），其余页在后台按离当前位置最近的顺序补齐；页码/目录/位置还原从第一帧起就是全篇的。目录跳页、笔记定位、“翻译全文”会自动把需要的页拉下来。
 - 选中**多个句子**后，工具条按钮变为 `翻译所选句子`：只翻译选中的句子（选区跨段落时按段落分片），结果显示为独立卡片，挂在**最后一个被选句子**下方（多句连选不会插在所选句中间）；不同选区的卡片**可以同时留着**，卡内 `清除` 或再点一次按钮收起。它与整段译文**互斥**（两者不同时显示，切换时另一边自动收起）。单选一句仍是原来的 `译本段`（整段翻译）。
-- 无可用 LLM（没 Key 且没装 `deep-translator`）时，阅读页会提示“未配置翻译服务”，点右上角「⚙ 设置」填完即生效（不用重启）；`config.json` 仍支持 `deepseek_base_url` / `deepseek_model` 等自定义。
+- 无可用 LLM（没 Key 且没装 `deep-translator`）时，阅读页会提示“未配置翻译服务”，点右上角「⚙ 设置」填完即生效（不用重启）；也可以用 `.env` 里的 `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` 定制。
 - 顶部「显示译文」是**带记忆**的开关，而且**记忆也跟账号走**（存在 `users.prefs.show_zh`）：勾一次以后，刷新/重新登录都会自动把已缓存的整段译文展开；“所选句译文”卡片与它是互斥的（有卡片时会自动取消勾选，卡片清掉后再勾即可）。
 
 ## 已知限制
@@ -1098,10 +1210,10 @@ curl http://127.0.0.1:8000/api/config        # 查看解析后端/服务就绪�
 - **登录面向单机自用**：账号之间**数据默认是隔离的**（论文/标注/笔记/译文/LLM 配置都只归上传者所有，共享前别人打不开），账号本身也**没有管理员/只读角色**（只读/可写是**论文级**的共享权限），没有找回密码与邮箱验证；会话 Cookie 未开 `Secure`（本地 http 直连），所以**别把这个服务直接暴露到公网**，需要外网访问请自己在前面加一层 HTTPS 反向代理与访问控制。
 - **首个账号 = 管理员**：服务一旦初始化完成，`/api/auth/setup` 只会返回 409，不会被别人抢注；反之若你把服务端口开放给了别人，请先自己完成初始化。
 - 前端对 API Key 输入框做了防自动填充处理（`autocomplete="new-password"` + “只有用户真输过才提交”）：浏览器自动填入的值不会被当成你的输入保存，想保存就必须手动输入（粘贴算输入）。
-- **数据库是单机单副本**：没有副本集/分片，数据可靠性靠宿主机的 `paper-mongo-data` 卷（`mongo_configuration/README.md` 里有备份命令）；`records`/`notes` 这类数据量很小，`documents`（版式数据）每篇几百 KB～数 MB，单机完全够用。
+- **数据库是单机单副本**：没有副本集/分片，数据可靠性靠宿主机的 `paper-mongo-data` 卷（`mongo_configuration/README.md` 里有备份命令）；`records`/`notes` 这类数据量很小，版式数据（`documents` + `doc_pages`）每篇几百 KB～数 MB，单机完全够用。
 - **账号之间数据隔离，但支持主动共享**：论文/标注/笔记/译文都挂在**上传者账号**下，别的账号看不到也改不了（接口一律 404）；所有者在首页点「🔗 共享」可把论文（连同笔记/高亮/译文/AI 整理与对话）共享给指定账号，权限只有**只读 / 可写**两种（没有管理员角色）；删论文与管理共享名单只有所有者能做，被共享者只能退出共享。另外**升级到隔离机制前的老论文**会被自动归给最早创建的那个账号（启动日志会有 “已把 N 篇历史论文归属给账号 X”）。
 - **注销/删除账号是硬删**：账号与它名下的论文数据会直接从数据库和磁盘删除，**无法恢复、也没有回收站**；删别人要重输用户名 + 网址弹窗确认，注销自己还要再验证一次当前密码。想留后路就先备份（`mongo_configuration/README.md` 里的 `mongodump` + 打包 `data/docs/`）。
-- **LLM 配置/Key 按账号隔离**：A 账号的 Key 只存在 A 的记录里；B 没配就落到环境变量/`config.json` 的**安装级默认**（不是 A 的 Key）。想彻底禁止共享，就把 `config.json` 里的 `deepseek_api_key` 删掉并让每个账号各自填。翻译只按“发起请求的那个账号”的配置计费/调用。
+- **LLM 配置/Key 按账号隔离**：A 账号的 Key 只存在 A 的记录里；B 没配就落到环境变量 / `.env` 的**安装级默认**（不是 A 的 Key）。想彻底禁止共享，就把 `.env` 里的 `DEEPSEEK_API_KEY` 删掉并让每个账号各自填。翻译只按“发起请求的那个账号”的配置计费/调用。
 - **未登录也能自助注册**（默认开启，`ALLOW_SIGNUP=0` 关闭；另设 `MAX_ACCOUNTS`，默认 50 个上限）：本机自用方便，但**若要把服务暴露到公网，请设 `ALLOW_SIGNUP=0`**（改用“登录后在「账号」里新增”），并自行加 HTTPS 与访问控制。
 - **MongoDB 不可用时会回退本地 JSON**（`auto` 模式）：这是可用性妥协，不是“双写”。想要数据只在库里，就设 `APP_STORAGE=mongo`；回退期间产生的数据留在 `data/*.json`，需要时用 `tools/migrate_to_mongo.py` 搬进去。
 - 句子切分基于英文标点启发式(对 Fig./e.g./et al. 等常见缩写做了保护)，极少数学术句可能切分不准。

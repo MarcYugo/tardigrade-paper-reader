@@ -1158,12 +1158,17 @@ def build_ai_summary(rec: dict | None) -> dict | None:
     }
 
 
-def _paper_meta(doc: dict, rec: dict | None, *, username: str = "") -> dict:
+def _paper_meta(doc: dict, rec: dict | None, *, username: str = "",
+                store=None, doc_id: str = "") -> dict:
     rec = rec or {}
     reading: dict = {}
     if rec:
-        reading = (records.reading_of(rec, username) if username else
-                   {key: rec.get(key) for key in records.READING_KEYS})
+        if username and store is not None:
+            reading = store.get_reading(str(rec.get("id") or doc_id), username)
+        elif username:
+            reading = records.reading_of(rec, username)
+        else:
+            reading = {key: rec.get(key) for key in records.READING_KEYS}
         reading = {key: value for key, value in reading.items() if value is not None}
     title = _norm(rec.get("title") or (doc or {}).get("title"))
     return {
@@ -1259,7 +1264,7 @@ def export_paper(*, doc: dict, rec: dict | None = None, anno: dict | None = None
     mode = str(mode or "mechanical").strip().lower()
     if mode not in MODES:
         raise ValueError("导出模式只能是 mechanical 或 agent")
-    paper = _paper_meta(doc, rec, username=username)
+    paper = _paper_meta(doc, rec, username=username, store=store, doc_id=doc_id)
     sections = build_sections(doc, title=paper["title"])
     notes_data = build_notes(anno, doc, rec)
     fulltext = (build_fulltext(sections, limit_chars=fulltext_limit)

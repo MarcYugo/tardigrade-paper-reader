@@ -58,9 +58,11 @@ function queryId(id) { return new URLSearchParams(location.search).get(id); }
       这里主要处理“用着用着 Cookie 过期”的场景，以及提供配置入口。
    ============================================================ */
 const LLM_PRESET = {
-  deepseek: ["https://api.deepseek.com", "deepseek-chat"],
+  deepseek: ["https://api.deepseek.com", "deepseek-flash"],
   openai: ["https://api.openai.com/v1", "gpt-4o-mini"],
   anthropic: ["https://api.anthropic.com/v1", "claude-sonnet-4-5"],
+  grok: ["https://api.x.ai/v1", "grok-4"],
+  qwen: ["https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1", "qwen3.8-flash"],
   custom: ["", ""],
   google: ["", ""],
 };
@@ -112,8 +114,7 @@ function applyTheme(theme, opts) {
     b.setAttribute("aria-label", b.title);
   });
   if (o.notify) window.dispatchEvent(new CustomEvent("themechange", { detail: { theme: dark ? "dark" : "light" } }));
-  if (o.save) {
-    // 未登录时（登录页）这个请求会 401：别让它把页面重定向走，静默失败即可
+  if (o.save && !/\/login\.html$/.test(location.pathname)) {
     api("/api/prefs", { method: "POST", json: { theme: dark ? "dark" : "light" }, noRedirect: true })
       .catch(err => showNotice("主题偏好没能保存到服务端：" + err.message, true));
   }
@@ -625,19 +626,30 @@ function openNoteExportModal(docId) {
               <div class="hint" id="scOpenAlexHint">展开后读取中…</div>
             </div>
             <div class="field">
-              <label for="scS2Base">Semantic Scholar 服务地址</label>
-              <input id="scS2Base" autocomplete="off" spellcheck="false"
-                     placeholder="https://s2api.ominiai.cn/s2">
-              <div class="hint">
-                默认走代理：地址填到 <code>/s2</code>，令牌作 <code>Bearer</code>；
-                填 <code>https://api.semanticscholar.org</code> 则官方直连（用 <code>x-api-key</code>）。
+              <label for="scWebProvider">网页搜索（第四顺位：默认自动，无需配置）</label>
+              <select id="scWebProvider">
+                <option value="">自动（DuckDuckGo，无需 Key）</option>
+                <option value="none">关闭网页搜索</option>
+                <option value="bing">Bing（旧接口，已退役）</option>
+                <option value="serper">Serper.dev（Google）</option>
+                <option value="brave">Brave Search</option>
+                <option value="tavily">Tavily</option>
+                <option value="custom">自定义（填下方地址）</option>
+              </select>
+              <div class="hint" id="scWebHint">
+                默认不需要配置：前三个学术库都没命中时自动用 DuckDuckGo；
+                想更稳/更快再填一个厂商。
               </div>
             </div>
             <div class="field">
-              <label for="scS2">Semantic Scholar 令牌 / Key</label>
-              <input id="scS2" type="password" autocomplete="new-password" spellcheck="false"
+              <label for="scWebKey">网页搜索 API Key</label>
+              <input id="scWebKey" type="password" autocomplete="new-password" spellcheck="false"
                      placeholder="留空表示不修改">
-              <div class="hint" id="scS2Hint">展开后读取中…</div>
+            </div>
+            <div class="field">
+              <label for="scWebUrl">网页搜索请求地址（仅 custom 需要）</label>
+              <input id="scWebUrl" autocomplete="off" spellcheck="false"
+                     placeholder="https://your-search.example/api">
             </div>
             <div class="field">
               <label for="scMailto">联系邮箱（Crossref / OpenAlex polite pool，可选）</label>
@@ -819,20 +831,21 @@ function openNoteExportModal(docId) {
   function renderScholar(d) {
     scholar = d || {};
     const oa = d && d.openalex_key_set ? d.openalex_key_masked : "";
-    const s2 = d && d.semantic_scholar_key_set ? d.semantic_scholar_key_masked : "";
+    const web = d && d.web_search_key_set ? d.web_search_key_masked : "";
     $("scOpenAlex").value = "";
-    $("scS2").value = "";
+    $("scWebKey").value = "";
     $("scOpenAlex").placeholder = oa ? ("已保存：" + oa + "（留空不改）") : "留空不改 /";
-    $("scS2").placeholder = s2 ? ("已保存：" + s2 + "（留空不改）") : "留空不改 /";
-    $("scS2Base").value = (d && d.s2_base_url) || "";
+    $("scWebKey").placeholder = web ? ("已保存：" + web + "（留空不改）") : "留空不改 /";
     $("scMailto").value = (d && d.mailto) || "";
+    $("scWebProvider").value = (d && d.web_search_provider) || "";
+    $("scWebUrl").value = (d && d.web_search_url) || "";
     const src = (d && d.source_text) || {};
     $("scOpenAlexHint").textContent =
       "来源：" + (src.openalex_key || "未配置") +
       "；不配则共用免费额度，容易用尽";
-    $("scS2Hint").textContent =
-      "来源：" + (src.semantic_scholar_key || "未配置") +
-      "；代理用 Bearer；官方直连约 1 次/秒，超限返回 429";
+    $("scWebHint").textContent =
+      "来源：" + (src.web_search_provider || "自动（DuckDuckGo）") +
+      "；留空默认用 DuckDuckGo，无需 Key；Bing Web Search API 已于 2025-08 退役";
     $("scMailtoHint").textContent =
       "来源：" + (src.mailto || "未配置") +
       "；填写后进入 Crossref / OpenAlex polite pool，限额更宽";
@@ -850,11 +863,12 @@ function openNoteExportModal(docId) {
 
   function scholarBody() {
     const body = { mailto: $("scMailto").value.trim(),
-                   s2_base_url: $("scS2Base").value.trim() };
+                   web_search_provider: $("scWebProvider").value,
+                   web_search_url: $("scWebUrl").value.trim() };
     const oa = $("scOpenAlex").value.trim();
-    const s2 = $("scS2").value.trim();
+    const web = $("scWebKey").value.trim();
     if (oa) body.openalex_key = oa;      // 留空 = 不修改
-    if (s2) body.semantic_scholar_key = s2;
+    if (web) body.web_search_key = web;
     return body;
   }
 
@@ -1163,24 +1177,46 @@ function openNoteExportModal(docId) {
 /* ---------- 服务类型下拉：自绘浮层（原生 select 只当状态载体） ----------
    设置弹窗与登录页「首次引导」共用同一套渲染，保证两处风格与交互一致。 */
 const LLM_PROVIDERS = [
-  { provider: "deepseek",  name: "DeepSeek",           sub: "api.deepseek.com · deepseek-chat" },
-  { provider: "openai",    name: "OpenAI",             sub: "api.openai.com · gpt-4o-mini" },
-  { provider: "anthropic", name: "Anthropic (Claude)", sub: "api.anthropic.com · claude-sonnet-4-5" },
-  { provider: "custom",    name: "OpenAI 兼容服务",     sub: "自建 / 中转 / 本地 Ollama", badge: "通用" },
-  { provider: "google",    name: "Google 免费兜底",     sub: "无需 API Key，配置最省事",  badge: "免费" },
+  { provider: "deepseek",  name: "DeepSeek",           short: "DeepSeek",  sub: "api.deepseek.com · deepseek-flash" },
+  { provider: "openai",    name: "OpenAI",             short: "OpenAI",    sub: "api.openai.com · gpt-4o-mini" },
+  { provider: "anthropic", name: "Anthropic (Claude)", short: "Anthropic", sub: "api.anthropic.com · claude-sonnet-4-5" },
+  { provider: "grok",      name: "xAI Grok",           short: "Grok",      sub: "api.x.ai · grok-4" },
+  { provider: "qwen",      name: "通义千问 Qwen",       short: "Qwen",      sub: "cn-beijing.maas.qianwenaiapi.com · qwen3.8-flash" },
+  { provider: "google",    name: "Google 免费兜底",     short: "Google",    sub: "无需 API Key，配置最省事",  badge: "免费" },
+  { provider: "custom",    name: "OpenAI 兼容服务",     short: "兼容服务",   sub: "自建 / 中转 / 本地 Ollama", badge: "通用" },
 ];
+
+/* 服务商标志：直接用 `frontend/logo/provider/` 下的官方/彩色 SVG（相对根路径解析，
+   首页 / 阅读页 / 登录页都在同一层）。「OpenAI 兼容服务」没有品牌，用一个内联插件图标。 */
+const LLM_PROVIDER_LOGO = {
+  deepseek: "logo/provider/deepseek-color.svg",
+  openai: "logo/provider/openai.svg",
+  anthropic: "logo/provider/anthropic.svg",
+  grok: "logo/provider/grok.svg",
+  qwen: "logo/provider/qwen-color.svg",
+  google: "logo/provider/google-color.svg",
+};
+const LLM_CUSTOM_ICON =
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ` +
+  `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<path d="M9.2 3.2v4.4M14.8 3.2v4.4"/>` +
+  `<path d="M6.6 7.6h10.8v3.6a5.4 5.4 0 0 1-10.8 0z"/>` +
+  `<path d="M12 16.7v4.1"/></svg>`;
+
 function llmProviderKey(v) {
   return LLM_PROVIDERS.some(p => p.provider === v) ? v : "custom";
 }
 function llmProviderMeta(v) {
   return LLM_PROVIDERS.find(p => p.provider === llmProviderKey(v)) || LLM_PROVIDERS[0];
 }
-function llmProviderInitial(v) {
-  return { deepseek: "D", openai: "O", anthropic: "A", custom: "⚙", google: "G" }
-    [llmProviderKey(v)] || "L";
-}
+/* 白底小方块 + 品牌标志：深色 / 浅色主题下都清晰，彩色与单色标志都能看清 */
 function llmProviderAvatar(v) {
-  return `<span class="drop-av k-${llmProviderKey(v)}">${esc(llmProviderInitial(v))}</span>`;
+  const key = llmProviderKey(v);
+  const src = LLM_PROVIDER_LOGO[key];
+  const inner = src
+    ? `<img src="${src}" alt="" aria-hidden="true">`
+    : LLM_CUSTOM_ICON;
+  return `<span class="drop-av prov-av k-${key}">${inner}</span>`;
 }
 
 /* 把「hidden select + 按钮 + 浮层菜单」组装成一个服务类型下拉。
@@ -1191,19 +1227,23 @@ function createProviderDropdown(o) {
   function render() {
     const cur = select.value;
     const meta = llmProviderMeta(cur);
+    // 收起卡片的副标题默认用服务商的静态说明，可由调用方（subText）换成实际地址 / 模型
+    const sub = o.subText ? o.subText(cur) : meta.sub;
     btn.innerHTML =
       llmProviderAvatar(cur) +
       `<span class="drop-txt"><span class="drop-name">${esc(meta.name)}</span>` +
-      `<span class="drop-sub">${esc(meta.sub)}</span></span>` +
+      `<span class="drop-sub">${esc(sub)}</span></span>` +
       `<span class="drop-chev">▾</span>`;
+    // 服务类型用二维矩阵：每个服务商一个方块，方块内是品牌标志 + 名称（悬停看全称/地址）
+    menu.classList.add("drop-grid");
     menu.innerHTML = LLM_PROVIDERS.map((p) =>
-      `<button type="button" class="drop-item${p.provider === cur ? " on" : ""}"` +
-      ` data-prov="${esc(p.provider)}" role="option" aria-selected="${p.provider === cur}">` +
-        `<span class="drop-check">${p.provider === cur ? "✓" : ""}</span>` +
+      `<button type="button" class="prov-tile${p.provider === cur ? " on" : ""}"` +
+      ` data-prov="${esc(p.provider)}" role="option" aria-selected="${p.provider === cur}"` +
+      ` title="${esc(p.name)} · ${esc(p.sub)}">` +
+        `<span class="prov-tile-check" aria-hidden="true">✓</span>` +
+        (p.badge ? `<span class="prov-tile-badge">${esc(p.badge)}</span>` : "") +
         llmProviderAvatar(p.provider) +
-        `<span class="drop-txt"><span class="drop-name">${esc(p.name)}</span>` +
-        `<span class="drop-sub">${esc(p.sub)}</span></span>` +
-        (p.badge ? `<span class="drop-badge">${esc(p.badge)}</span>` : "") +
+        `<span class="prov-tile-name">${esc(p.short || p.name)}</span>` +
       `</button>`).join("");
     menu.querySelectorAll("[data-prov]").forEach(b => {
       b.onclick = () => set(b.dataset.prov);
@@ -1216,12 +1256,29 @@ function createProviderDropdown(o) {
     if (o.onChange) o.onChange(v);
   }
   function isOpen() { return !menu.hidden; }
+  /* 方块矩阵比列表高：弹窗内下方放不开时就翻到按钮上方，并让卡片稍微滚一下，
+     保证整个浮层都在可视区里（不依赖浮层自己滚动）。 */
+  function fitMenu() {
+    menu.classList.remove("drop-up");
+    const card = menu.closest(".modal-card");
+    if (!card) return;
+    const gap = 8;
+    const cb = card.getBoundingClientRect();
+    const bb = btn.getBoundingClientRect();
+    const below = cb.bottom - bb.bottom - gap;
+    const above = bb.top - cb.top - gap;
+    if (menu.offsetHeight > below && above > below) menu.classList.add("drop-up");
+    const mb = menu.getBoundingClientRect();
+    if (mb.bottom > cb.bottom - gap) card.scrollTop += mb.bottom - cb.bottom + gap;
+    else if (mb.top < cb.top + gap) card.scrollTop -= cb.top + gap - mb.top;
+  }
   function toggle(open) {
     if (open == null) open = !isOpen();
     if (open && o.onOpen) o.onOpen();
     menu.hidden = !open;
     btn.classList.toggle("open", open);
     btn.setAttribute("aria-expanded", String(open));
+    if (open) fitMenu();
   }
   btn.addEventListener("click", () => toggle());
   render();
@@ -1287,7 +1344,7 @@ function createLangDropdown(o) {
    收起时是一张文字卡片（选项名 + 说明），展开是浮层列表；边框、圆角、悬浮 / 聚焦
    高亮与「服务类型」「目标语言」完全一致，只是没有左侧的图案。 */
 const OCR_BACKENDS = [
-  { value: "auto", name: "自动（本地解析方案）", sub: "默认：PyMuPDF 版式 + 本地公式/表格模型", badge: "默认" },
+  { value: "auto", name: "自动（优先可连通后端）", sub: "依次探测：本地解析方案 → Surya 2 → Unlimited-OCR", badge: "默认" },
   { value: "pymupdf", name: "本地解析方案", sub: "PyMuPDF + texify 公式 + OXR 版面/SLANet 表格" },
   { value: "surya", name: "Surya 2 推理服务", sub: "整页 OCR：文字 / 公式 / 插图" },
   { value: "unlimited_ocr", name: "Unlimited-OCR 推理服务", sub: "整页 OCR：文字 / 公式 / 表格 / 插图" },
@@ -1332,7 +1389,12 @@ function createOcrBackendDropdown(o) {
   }
   btn.addEventListener("click", () => toggle());
   render();
-  return { render, set, toggle, isOpen };
+  return { render, set, toggle, isOpen,
+           /* 让“自动”项的副标题反映实际选中的后端（由 renderParser 调用） */
+           setAutoSub(sub) {
+             OCR_BACKENDS[0].sub = sub || "依次探测：本地解析方案 → Surya 2 → Unlimited-OCR";
+             render();
+           } };
 }
 
 /* 弹窗是**盖在页面上的浮层**（设置 / 账号 / 共享）：指针落在卡片上时，滚轮只滚弹窗里
@@ -1443,6 +1505,8 @@ function openLlmModal(tab) {
               <option value="deepseek">DeepSeek</option>
               <option value="openai">OpenAI</option>
               <option value="anthropic">Anthropic (Claude)</option>
+              <option value="grok">xAI Grok</option>
+              <option value="qwen">通义千问 Qwen</option>
               <option value="custom">OpenAI 兼容服务(自建/中转)</option>
               <option value="google">Google 免费兜底(无需 Key)</option>
             </select>
@@ -1461,7 +1525,7 @@ function openLlmModal(tab) {
         <div class="field" data-llm="need">
           <label for="lmModel">模型</label>
           <input id="lmModel" placeholder="deepseek-chat">
-          <div class="hint">如 deepseek-chat / gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:7b</div>
+          <div class="hint" id="lmModelHint">如 deepseek-chat / gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:7b</div>
         </div>
         <div class="field">
           <label for="lmLangBtn">翻译目标语言</label>
@@ -1497,7 +1561,7 @@ function openLlmModal(tab) {
                     aria-haspopup="listbox" aria-expanded="false"></button>
             <div class="drop-menu" id="ocrBackendMenu" role="listbox" hidden></div>
             <select id="ocrBackend" hidden>
-              <option value="auto">自动（本地解析方案：PyMuPDF + 本地模型）</option>
+              <option value="auto">自动（优先可连通后端：本地 → Surya → Unlimited-OCR）</option>
               <option value="pymupdf">本地解析方案</option>
               <option value="surya">Surya 2 推理服务（整页 OCR：文字 / 公式 / 插图）</option>
               <option value="unlimited_ocr">Unlimited-OCR 推理服务（整页 OCR：文字 / 公式 / 表格 / 插图）</option>
@@ -1597,8 +1661,20 @@ function openLlmModal(tab) {
   const providerDrop = createProviderDropdown({
     select: $("lmProvider"), btn: $("lmProviderBtn"), menu: $("lmProviderMenu"),
     onOpen: () => { toggleProfileMenu(false); langDrop.toggle(false); ocrDrop.toggle(false); },
-    onChange: () => syncProvider(),            // 重绘按钮，并按需隐藏 / 预填地址与模型
+    onChange: () => syncProvider(true),        // 用户换服务商：重绘按钮 + 把地址/模型换成预置值
+    // 收起卡片的副标题跟着表单里的实际地址 / 模型走（不再写死默认模型名）
+    subText: (prov) => {
+      const meta = llmProviderMeta(prov);
+      if (prov === "google") return meta.sub;
+      const host = ($("lmBase").value || "").trim()
+        .replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+      const model = $("lmModel").value.trim();
+      return [host || "未填写地址", model].filter(Boolean).join(" · ");
+    },
   });
+  // 地址 / 模型改动时同步刷新“服务类型”卡片的副标题
+  ["lmBase", "lmModel"].forEach(id =>
+    $(id).addEventListener("input", () => providerDrop.render()));
   /* 翻译目标语言下拉：与上面同款自绘浮层（语言清单来自服务端） */
   const langDrop = createLangDropdown({
     select: $("lmLang"), btn: $("lmLangBtn"), menu: $("lmLangMenu"),
@@ -1743,7 +1819,7 @@ function openLlmModal(tab) {
     renderLangs(cur);
     let sel = profiles.find(p => p.id === editingId);
     if (!sel) { editingId = activeId; sel = profiles.find(p => p.id === activeId); }
-    // 表单展示选中的那套；一套都没有时展示“当前生效值”（可能来自环境变量/config.json）
+    // 表单展示选中的那套；一套都没有时展示“当前生效值”（可能来自环境变量/.env）
     if (sel) {
       fillForm(sel, sel.api_key_masked, sel.id);
     } else {
@@ -1810,12 +1886,30 @@ function openLlmModal(tab) {
       `　·　已保存 ${(r.profiles || []).length}/${r.max_profiles || maxProfiles} 套配置`;
   }
 
-  function syncProvider() {
-    const need = $("lmProvider").value !== "google";
+  /* 切换服务类型时 prefill=true：地址 / 模型直接换成该服务商的预置值；
+     回填已保存的配置时（不传参）只补空，不能覆盖用户存过的自定义地址。 */
+  function syncProvider(prefill) {
+    const provider = $("lmProvider").value;
+    const need = provider !== "google";
     m.querySelectorAll("[data-llm=need]").forEach(f => { f.hidden = !need; });
-    const [base, model] = LLM_PRESET[$("lmProvider").value] || ["", ""];
-    if (base && !$("lmBase").value) $("lmBase").value = base;
-    if (model && !$("lmModel").value) $("lmModel").value = model;
+    const [base, model] = LLM_PRESET[provider] || ["", ""];
+    const baseEl = $("lmBase"), modelEl = $("lmModel");
+    if (prefill) {
+      baseEl.value = base;
+      modelEl.value = model;
+    } else {
+      if (base && !baseEl.value) baseEl.value = base;
+      if (model && !modelEl.value) modelEl.value = model;
+    }
+    // 占位提示跟着服务商走：切到「兼容服务」这类没有预置值的地方时不会一头雾水
+    baseEl.placeholder = base || "https://your-endpoint/v1";
+    modelEl.placeholder = model || "模型名，如 qwen2.5:7b";
+    const hint = $("lmModelHint");
+    if (hint) {
+      hint.textContent = model
+        ? `如 ${model}，也可填该服务商的其他模型名`
+        : "如 deepseek-chat / gpt-4o-mini / qwen2.5:7b";
+    }
     providerDrop.render();
   }
 
@@ -1895,14 +1989,21 @@ function openLlmModal(tab) {
     pymupdf: "本地解析方案（PyMuPDF + 本地公式/表格模型）",
     unavailable: "不可用（本地解析方案的模型/依赖未就绪）",
   };
-  const OCR_NAME = { auto: "自动（本地解析方案）", surya: "Surya 2", unlimited_ocr: "Unlimited-OCR", pymupdf: "本地解析方案" };
+  const OCR_NAME = { auto: "自动（优先可连通后端）", surya: "Surya 2", unlimited_ocr: "Unlimited-OCR", pymupdf: "本地解析方案" };
 
   function renderParser(p) {
     const el2 = $("lmParser");
     if (!p) { el2.textContent = "状态获取失败（可能未登录）"; return; }
     if ($("ocrBackend") && p.backend) {
       $("ocrBackend").value = p.backend;
-      ocrDrop.render();               // 服务端配置可能变了：同步卡片上的文字
+      // “自动”项直接写出当前自动选中的后端，避免用户以为它固定走本地
+      if (p.backend === "auto") {
+        ocrDrop.setAutoSub(p.auto_effective
+          ? ("当前自动选择：" + (OCR_NAME[p.auto_effective] || p.auto_effective))
+          : "依次探测：本地解析方案 → Surya 2 → Unlimited-OCR");
+      } else {
+        ocrDrop.render();             // 服务端配置可能变了：同步卡片上的文字
+      }
     }
     const eff = p.effective || "unavailable";
     const effOk = eff === "pymupdf" || eff === "surya" || eff === "unlimited_ocr";
@@ -1936,8 +2037,8 @@ function openLlmModal(tab) {
     }
     if (p.message) html += `<br>ℹ️ ${esc(p.message)}`;
     if (p.env_override) html += `<br>⚠️ 已设置环境变量 <code>PDF_PARSER_BACKEND</code>，` +
-      `它会<b>覆盖</b>这里保存的值（环境变量优先级高于 <code>config.json</code>）—— ` +
-      `要按面板的设置生效，请去掉它（<code>docker/.env</code> / compose 里的 ` +
+      `它会<b>覆盖</b>这里保存的值（环境变量/.env 优先级高于账号设置）—— ` +
+      `要按面板的设置生效，请去掉它（<code>.env</code> / compose 里的 ` +
       `<code>PDF_PARSER_BACKEND</code>）再 <code>docker compose up -d</code> 重建容器`;
     for (const w of (p.warnings || [])) html += `<br>⚠️ ${esc(w)}`;
     el2.innerHTML = html;
@@ -1962,7 +2063,7 @@ function openLlmModal(tab) {
       const r = await api("/api/settings/parser", { method: "POST", json: { backend: v } });
       const p = r.parser || r;
       renderParser(p);
-      // 环境变量优先级高于 config.json：这种情况“保存成功”≠“真的切过去了”，
+      // 环境变量/.env 优先级高于账号设置：这种情况“保存成功”≠“真的切过去了”，
       // 必须直说，否则看起来就像“选了 pymupdf 但解析依旧走 OCR”。
       toast(p.env_override
         ? "已保存账号设置，但环境变量 PDF_PARSER_BACKEND 会覆盖它（见下方提示）"

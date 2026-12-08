@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from ...agents.llm import LlmUnavailable
-from ...agents.skills.ai_read import reply_agent_stream
+from ...agents.skills.ai_read import reply_agent_stream_async
 from ...translate import Translator
 from .. import ai_chat, runtime
 from ..deps import doc_access, require_user
@@ -99,7 +99,8 @@ async def api_ai_summary(request: Request, doc_id: str, payload: dict = Body(def
         summary = await run_in_threadpool(
             build_summary, tr, title=rec.get("title") or "", notes=notes,
             pages=int(rec.get("num_pages") or 0),
-            progress=float(rec.get("progress") or 0),
+            progress=float((runtime.store.get_reading(doc_id, user["username"]) or {})
+                           .get("progress") or 0),
             previous=ai.get("summary"), chat=ai.get("chat") or [])
     except LlmUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
@@ -165,7 +166,7 @@ async def api_ai_chat(request: Request, doc_id: str, payload: dict = Body(...)):
     ai = dict(rec.get("ai") or {})
     history = ai.get("chat") or []
     doc = await run_in_threadpool(_ai_doc_data, doc_id)
-    article = article_text(doc)
+    article = await run_in_threadpool(article_text, doc)
     stored_anno = await run_in_threadpool(runtime.store.get_annotations, doc_id)
     try:
         pending_navigation = ai_chat.normalize_pending_navigation(
@@ -176,25 +177,26 @@ async def api_ai_chat(request: Request, doc_id: str, payload: dict = Body(...)):
     navigation_answer = payload.get("navigation_answer")
     notes = ai_chat.merge_notes(
         clean_notes(payload.get("notes")) or (ai.get("notes") or []), stored_anno)
-    execute_tool = ai_chat.build_tool_executor(
+    execute_tool = ai_chat.build_tool_executor_async(
         doc=doc, anno=stored_anno, ai=ai, doc_id=doc_id,
         pending_navigation=pending_navigation, navigation_answer=navigation_answer)
     try:
         # 这一步就把能提前发现的错误（没配 LLM / 没内容 / 参数不对）抛出来，
         # 而不是等 SSE 头已经发出去了才报错
-        chunks = reply_agent_stream(tr, title=rec.get("title") or "", notes=notes,
-                                    summary=ai.get("summary"), history=history,
-                                    message=message, article=article,
-                                    execute_tool=execute_tool,
-                                    pending_navigation=pending_navigation,
-                                    navigation_answer=navigation_answer)
+        chunks = reply_agent_stream_async(
+            tr, title=rec.get("title") or "", notes=notes,
+            summary=ai.get("summary"), history=history,
+            message=message, article=article,
+            execute_tool=execute_tool,
+            pending_navigation=pending_navigation,
+            navigation_answer=navigation_answer)
     except LlmUnavailable as exc:
         # 只给原因：前端会自己加上「对话失败：」前缀（不然会重复）
         raise HTTPException(503, str(exc)) from exc
 
     return StreamingResponse(
-        ai_chat.sse_stream(chunks, ai=ai, history=history, message=message,
-                           doc_id=doc_id, tr=tr),
+        ai_chat.sse_stream_async(chunks, ai=ai, history=history, message=message,
+                                 doc_id=doc_id, tr=tr),
         media_type="text/event-stream", headers={
             "Cache-Control": "no-cache",           # 别让中间层缓存/攒够再发
             "X-Accel-Buffering": "no",            # nginx 后面也一样边收边发

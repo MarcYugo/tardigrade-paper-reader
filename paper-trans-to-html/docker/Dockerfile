@@ -3,7 +3,7 @@
 #  构建（在项目根目录或 docker/ 下都可以，见 docker/README.md）：
 #     cd docker && docker compose build
 #  说明：
-#   - 只打包代码与依赖，不含 data/、config.json、mongo_configuration/.env（机密与运行时数据都在外面）
+#   - 只打包代码与依赖，不含 data/、.env、mongo_configuration/.env（机密与运行时数据都在外面）
 #   - 容器内监听 0.0.0.0:8000（run.py 的 APP_HOST/APP_PORT 控制），否则端口映射不到
 # ============================================================
 FROM python:3.11-slim
@@ -27,7 +27,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 2) 应用代码（frontend 由 FastAPI 静态托管，tools 便于容器内自检/迁移）
-COPY run.py config.example.json ./
+COPY run.py ./
 COPY backend/ ./backend/
 COPY frontend/ ./frontend/
 COPY tools/ ./tools/

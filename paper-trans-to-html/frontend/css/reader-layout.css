@@ -36,6 +36,30 @@
 .blk.sel { outline: 2px solid var(--accent); outline-offset: 1px; }
 .blk.sel .ln { background: rgba(47, 111, 237, .07); }
 
+/* ---------- 框选（marquee）----------
+   在页面上按住拖动会画一个矩形（`.marquee-box`，由 selection.js 挂到 body 上、
+   position: fixed + client 坐标，所以页面被 zoom 放大也不用换算），
+   拖动中压到的行先淡染一层（`.ln.marquee-hit`，纯 CSS 上色，不重建块 DOM），
+   松手后把这些行所属的句子整段选中。 */
+.marquee-box {
+  position: fixed; z-index: 40; pointer-events: none;
+  border: 1px solid var(--accent); border-radius: 2px;
+  background: rgba(47, 111, 237, .14);
+  /* 极淡的内阴影：白底 / 深底页面上都能看出框的边界 */
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35);
+}
+html.dark .marquee-box {
+  background: rgba(110, 168, 255, .18);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25);
+}
+.blk .ln.marquee-hit { background: rgba(47, 111, 237, .16); border-radius: 2px; }
+html.dark .blk .ln.marquee-hit { background: rgba(110, 168, 255, .22); }
+/* 框选进行中：光标换成十字、并且**不许**浏览器自己再长出原生选区（会和框选的高亮打架）。
+   只在拖动超过阈值后才挂这个类 —— 单纯点击时还要靠原生 caret 精确定位到句子里 */
+body.marquee-on,
+body.marquee-on .pages,
+body.marquee-on .pages * { cursor: crosshair !important; user-select: none !important; }
+
 /* 公式块：整页 OCR 后端（Surya 2 / Unlimited-OCR）与旧数据的 LaTeX 都由 KaTeX 渲染。
    公式块**不渲染原文字行**
    (后端也不再下发原字形)，所以这里不再需要靠隐藏行来避免重影 —— `.blk.has-math .ln`

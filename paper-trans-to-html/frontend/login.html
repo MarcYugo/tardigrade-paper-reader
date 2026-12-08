@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>登录 · Tardigrade 论文阅读器</title>
+  <link rel="icon" href="logo/tardigrade3.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/shared.css">
   <link rel="stylesheet" href="css/account.css">
   <link rel="stylesheet" href="css/theme.css">
@@ -16,7 +17,7 @@
   <div class="login-wrap">
     <div class="login-card">
       <div class="login-head">
-        <div class="login-logo"><img src="logo/tardigrade.svg" alt="Tardigrade" width="42" height="42"></div>
+        <div class="login-logo"><img src="logo/tardigrade3.svg" alt="Tardigrade" width="48" height="48"></div>
         <div>
           <h1 id="loginTitle">登录</h1>
           <p class="login-sub" id="loginSub">论文 PDF → HTML 阅读器</p>
@@ -71,6 +72,8 @@
               <option value="deepseek">DeepSeek</option>
               <option value="openai">OpenAI</option>
               <option value="anthropic">Anthropic (Claude)</option>
+              <option value="grok">xAI Grok</option>
+              <option value="qwen">通义千问 Qwen</option>
               <option value="custom">OpenAI 兼容服务(自建/中转)</option>
               <option value="google">Google 免费兜底(无需 Key)</option>
             </select>
@@ -90,7 +93,7 @@
         <div class="field" data-llm="need">
           <label for="model">模型</label>
           <input id="model" placeholder="deepseek-chat">
-          <div class="hint">如 deepseek-chat / gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:7b</div>
+          <div class="hint" id="modelHint">如 deepseek-chat / gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:7b</div>
         </div>
         <div class="form-err" id="llmErr" hidden></div>
         <div class="form-ok" id="llmOk" hidden></div>

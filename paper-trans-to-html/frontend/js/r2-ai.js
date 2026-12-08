@@ -463,6 +463,161 @@ window.R2Ai = function (env) {
   }
 
   aiGripSetup();
+
+  /* ---------- 左右分栏：拖动中间的分隔条，调「对话 : 整理」的宽度比例 ----------
+     比例写在 #aiBody 的 --ai-ratio（CSS 里 basis 与 grow 都按它取，见 reader-panels.css），
+     最小 0.66 / 最大 1.2，默认 2/3（就是原来的左右 2 : 3）。
+     拖动时**只改这一个变量**，卡片位置 / 高度都不变，所以不用重算 positionAiCard()；
+     唯一要留意的是「比例调大 → 两块 basis 之和超过可用宽度 → 被 layoutAi() 判成换行」，
+     那种情况下这次改动作废（保持上一个可用比例），否则一拖就变成上下堆叠了。
+     比例全篇共用一份，存 localStorage；双击 / 回车复原，← → 微调。 */
+  const aiSplitKey = "paperReader.aiSplitRatio";
+  const AI_RATIO_MIN = 0.66, AI_RATIO_MAX = 1.2, AI_RATIO_DEF = 2 / 3;
+  const AI_SPLIT_W = 13;                  // 分隔条宽度，与 CSS 的 .ai-split 一致
+  let aiRatio = AI_RATIO_DEF;
+
+  /* 当前宽度下左栏最多能宽到多少：再宽两块 basis 之和就超过可用宽度 → 换行 → 变成
+     上下堆叠，左右比例就没意义了。由 CSS 的 --ai-sum-basis 反推：
+     两块 basis 之和 ≤ 可用宽度  ⇒  ratio ≤ 可用 / basis − 1。
+     这样窗口变窄时上限会自己降下来，而不是“拖到某处突然失效”。 */
+  function aiRatioFitMax() {
+    const body = $("aiBody");
+    /* 收起态（body hidden）或还没摆好位置时量不到宽度：不设上限，免得把
+       用户存下的 1.2 误夹成 0.66 */
+    if (!body || body.hidden || typeof aiPanelK !== "function") return AI_RATIO_MAX;
+    const basis = parseFloat(getComputedStyle(body).getPropertyValue("--ai-sum-basis")) || 0;
+    if (!(basis > 0)) return AI_RATIO_MAX;
+    const splitW = ($("aiSplit") ? $("aiSplit").getBoundingClientRect().width / aiPanelK() : 0)
+      || AI_SPLIT_W;
+    const bodyW = body.getBoundingClientRect().width / aiPanelK();
+    if (!(bodyW > 60)) return AI_RATIO_MAX;
+    const avail = bodyW - splitW;
+    return Math.min(AI_RATIO_MAX, avail / basis - 1);
+  }
+
+  const aiRatioClamp = (r) =>
+    Math.min(Math.max(AI_RATIO_MIN, aiRatioFitMax()),
+             Math.max(AI_RATIO_MIN, r || AI_RATIO_MIN));
+
+  function aiSyncSplitA11y() {
+    const split = $("aiSplit");
+    if (!split) return;
+    split.setAttribute("aria-valuemin", String(AI_RATIO_MIN));
+    split.setAttribute("aria-valuemax", String(AI_RATIO_MAX));
+    split.setAttribute("aria-valuenow", aiRatio.toFixed(2));
+    split.setAttribute("aria-valuetext", "对话 : 整理 = " + aiRatio.toFixed(2) + " : 1");
+  }
+
+  /* 写入比例并让 layoutAi() 重判两栏/堆叠。返回**实际生效**的比例：
+     如果新比例把两块挤成换行（.ai-stacked），就回滚到原来的值并返回它。 */
+  function aiApplyRatio(r, persist) {
+    const body = $("aiBody");
+    if (!body) return aiRatio;
+    const want = aiRatioClamp(r);
+    body.style.setProperty("--ai-ratio", want.toFixed(4));
+    if (typeof env.layoutAi === "function") env.layoutAi();
+    if (body.classList.contains("ai-stacked")) {
+      /* 已经是上下堆叠了：左右比例没有意义，把这次改动撤回（拖着不会突然变堆叠） */
+      body.style.setProperty("--ai-ratio", aiRatio.toFixed(4));
+      if (typeof env.layoutAi === "function") env.layoutAi();
+      return aiRatio;
+    }
+    aiRatio = want;
+    aiSyncSplitA11y();
+    if (persist) {
+      try { localStorage.setItem(aiSplitKey, String(aiRatio)); } catch (e) { /* ignore */ }
+    }
+    return aiRatio;
+  }
+
+  function aiResetRatio() {
+    const body = $("aiBody");
+    aiRatio = AI_RATIO_DEF;
+    try { localStorage.removeItem(aiSplitKey); } catch (e) { /* ignore */ }
+    if (body) body.style.removeProperty("--ai-ratio");       // 交回 CSS 的默认值
+    if (typeof env.layoutAi === "function") env.layoutAi();
+    aiSyncSplitA11y();
+    positionAiCard();
+    if (typeof toast === "function") toast("已恢复左右分栏的默认比例");
+  }
+
+  function aiSplitSetup() {
+    const body = $("aiBody"), split = $("aiSplit");
+    const chat = $("aiChat"), sum = $("aiSum");
+    if (!body || !split || !chat || !sum) return;
+
+    /* 恢复上次拖出来的比例（只影响左右结构；堆叠态下 CSS 会隐藏分隔条）。
+       这里**只按 0.66 ~ 1.2 夹取，不按当前宽度夹** —— 此刻卡片宽度可能还没定下来，
+       按宽度夹会把用户存的 1.2 误降成 0.66。宽度不够时由 layoutAi() 自然退回上下堆叠。 */
+    try {
+      const saved = parseFloat(localStorage.getItem(aiSplitKey) || "");
+      if (isFinite(saved) && saved > 0) {
+        aiRatio = Math.min(AI_RATIO_MAX, Math.max(AI_RATIO_MIN, saved));
+        body.style.setProperty("--ai-ratio", aiRatio.toFixed(4));
+      }
+    } catch (e) { /* storage unavailable */ }
+    aiSyncSplitA11y();
+
+    const K = () => aiPanelK();
+    const rectW = (el) => el.getBoundingClientRect().width / K();
+
+    let dragId = null, startX = 0, startChat = 0, startSum = 0, raf = 0, pending = 0;
+    let lastVal = aiRatio;
+    const flush = () => {
+      raf = 0;
+      if (!pending) return;
+      lastVal = aiApplyRatio(pending, false);
+      pending = 0;
+    };
+    const onMove = (e) => {
+      if (dragId === null || e.pointerId !== dragId) return;
+      const total = startChat + startSum;
+      if (total <= 0) return;
+      /* 分隔条右移 dx → 左边宽 +dx、右边宽 -dx，再换算成 左/右 的比例 */
+      const dx = (e.clientX - startX) / K();
+      const cw = Math.min(total - 40, Math.max(40, startChat + dx));
+      pending = aiRatioClamp(cw / (total - cw));
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const onUp = (e) => {
+      if (dragId === null || (e && e.pointerId !== dragId)) return;
+      dragId = null;
+      try { split.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      document.body.classList.remove("ai-split-dragging");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (pending) { lastVal = aiApplyRatio(pending, false); pending = 0; }
+      aiApplyRatio(lastVal, true);      // 落盘用实际生效的值
+    };
+    split.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || aiCollapsed) return;
+      e.preventDefault();                       // 别顺手选中面板里的文字
+      dragId = e.pointerId;
+      startX = e.clientX;
+      startChat = rectW(chat);
+      startSum = rectW(sum);
+      document.body.classList.add("ai-split-dragging");
+      try { split.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+    split.addEventListener("dblclick", (e) => { e.preventDefault(); aiResetRatio(); });
+    /* 键盘：← 变窄 / → 变宽（每次 0.02），Home / Enter 复原 */
+    split.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        aiApplyRatio(aiRatio + (e.key === "ArrowRight" ? 0.02 : -0.02), true);
+      } else if (e.key === "Home" || e.key === "Enter") {
+        e.preventDefault();
+        aiResetRatio();
+      }
+    });
+  }
+
+  aiSplitSetup();
   setAiCollapsed(aiCollapsed, false);
   window.addEventListener("resize", () => {
     /* 视口变矮后，拖出来的高度要按新上限收一下（但别改用户存下的那个值） */

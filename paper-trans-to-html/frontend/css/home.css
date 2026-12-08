@@ -17,12 +17,7 @@
 .section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .section-head h2 { font-size: 17px; margin: 0; flex: 1; }
 .stats { display: flex; gap: 18px; color: var(--mut); font-size: 13px; }
-.seg { display: inline-flex; background: var(--bg-chip); border-radius: 9px; padding: 3px; gap: 2px; }
-.seg button {
-  border: 0; background: transparent; padding: 5px 12px; border-radius: 7px;
-  font-size: 13px; cursor: pointer; color: var(--mut);
-}
-.seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+/* `.seg`（列表筛选 / 共享弹窗权限）的样式已统一挪到 shared.css，两个页面都要用 */
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
 .card {

@@ -7,7 +7,7 @@ from . import runtime
 
 
 def translator_for(username: str) -> Translator:
-    """按「本账号设置 > 环境变量 > config.json > 默认」装配**这个账号**的翻译服务。
+    """按「本账号设置 > 环境变量 / `.env` > 默认」装配**这个账号**的翻译服务。
 
     LLM 配置（地址/Key/模型）与**译文目标语言**都跟账号走：A 存的 Key 只有 A 用得到，
     A 选的目标语言也只影响 A 的翻译（原文语言交给 LLM 识别）。
@@ -16,7 +16,7 @@ def translator_for(username: str) -> Translator:
 
 
 def default_translator() -> Translator:
-    """未登录场景（登录页提示）用的“安装级默认”翻译服务：只看环境变量/config.json。"""
+    """未登录场景（登录页提示）用的“安装级默认”翻译服务：只看环境变量 / `.env`。"""
     return Translator(config_file=runtime.settings.translator_config(""))
 
 

@@ -14,11 +14,9 @@
     前端按 `parser === "unlimited_ocr"` 独立渲染（与 Surya 那套各自维护）。
     数据来源有两条（前端渲染路径相同）：本地推理服务
     （`unlimited_ocr.py`）与在线解析（`unlimited_ocr_online.py`，百度智能云
-    「文档解析（Unlimited-OCR）」）。**网页设置面板不新增项**（只改 `config.json`）：
-    `unlimited_ocr_route`（默认 `auto` = 本地没配置就自动切在线，`local`/`online` 可强制）
-    与在线凭据 `unlimited_ocr_online_api_key` / `unlimited_ocr_online_secret_key`
-    （也可用 `UNLIMITED_OCR_ROUTE` / `UNLIMITED_OCR_ONLINE_API_KEY` /
-    `UNLIMITED_OCR_ONLINE_SECRET_KEY` 环境变量覆盖）。
+    「文档解析（Unlimited-OCR）」）。**网页设置面板不新增项**（只改环境变量 / `.env`）：
+    `UNLIMITED_OCR_ROUTE`（默认 `auto` = 本地没配置就自动切在线，`local`/`online` 可强制）
+    与在线凭据 `UNLIMITED_OCR_ONLINE_API_KEY` / `UNLIMITED_OCR_ONLINE_SECRET_KEY`。
 
 `status()` 的返回字段是对外契约（`/api/settings/parser` 与网页
 「⚙ 设置 → 存储 / OCR」面板都在读）：`surya_*` 与
@@ -28,14 +26,13 @@
 旧 PaddleOCR 链路的配置项（`paddle_*`）**已随解析/渲染代码一起删除**，
 不再被读取也不再识别（旧值 `backend="paddle"` 会走“未知后端”分支按 auto 处理）。
 
-默认常量的家在各客户端模块：Surya 在 `surya_parser.py`、Unlimited-OCR 在 `unlimited_ocr.py` —— config.json 里
-`parser` 段的键与这里一一对应，改动作时两边一起对齐。
+默认常量的家在各客户端模块：Surya 在 `surya_parser.py`、Unlimited-OCR 在 `unlimited_ocr.py` ——
+环境变量（见 `_ENV_KEYS`，与 `.env.example` 一一对应）改动作时两边一起对齐。
 """
 
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -54,22 +51,16 @@ from .unlimited_ocr import (
     check_server as unlimited_ocr_check)
 from .unlimited_ocr_online import available as unlimited_ocr_online_available
 from .backend.backend_pymupdf import local_status as local_parse_status
+from ..envfile import env_value
 
 
 # =====================================================================
 #  解析配置(后端选择 / 服务参数)
 # =====================================================================
-# 仓库根的 `config.json`（与 `backend/server/config.py` 的 `CONFIG_FILE` 是**同一个文件**）。
-# ⚠️ 拆包时在这里踩过坑：原来单文件 `backend/pdf_parser.py` 上溯 2 层正好是仓库根，
-#    拆成 `backend/pdf_parser/options.py` 后少了一层，指向了 `backend/config.json`
-#    —— 那个文件根本不存在。后果：网页面板“切换解析后端”写的是根 `config.json`，
-#    而解析时 `parse_pdf()` 读的是这个空路径（文件不存在就静默用默认值）→ 永远走
-#    `auto`。而 `parser_config.status_cached()` 传的是根路径，所以面板里显示的
-#    是“已保存的值”，实际解析却是另一回事 —— 表现就是“手动选后端不生效”。
-#    改这里时顺手对一下 `backend/server/config.py::CONFIG_FILE`（两者必须指向同一份）。
-CONFIG_FILE = Path(__file__).resolve().parents[2] / "config.json"
+# 解析参数只从环境变量 / `.env` 读取（见下方 `_ENV_KEYS` 与仓库根 `.env.example`）。
+# 取值顺序：进程环境变量 > `.env` > 内置默认值；账号级的 `backend` 偏好在两者之间生效。
 
-# 合法的后端取值。`auto` / `pymupdf` 都走本地解析方案。
+# 合法的后端取值。`auto` 会按可连通性自动挑选（见 `resolve_auto`），`pymupdf` 固定走本地。
 PARSER_MODES = ("auto", "surya", "unlimited_ocr", "pymupdf")
 
 # ---- 两条整页 OCR 链的默认参数 ----
@@ -78,7 +69,7 @@ PARSER_MODES = ("auto", "surya", "unlimited_ocr", "pymupdf")
 #   unlimited_ocr           -> unlimited_ocr.py（默认地址与 unlimited_ocr_service 端口一致）
 
 DEFAULT_OPTIONS: dict = {
-    # auto / pymupdf → 本地解析方案（PyMuPDF + 本地模型）
+    # pymupdf → 本地解析方案（PyMuPDF + 本地模型）；auto 由 `resolve_auto()` 挑选
     "backend": "auto",
     # ---- 本地解析方案（backend_pymupdf.py + local_parse_pipeline）----
     "local_device": "",              # 空/auto = 自动（cuda > mps > cpu）
@@ -97,7 +88,7 @@ DEFAULT_OPTIONS: dict = {
     "unlimited_ocr_timeout": int(DEFAULT_UNLIMITED_OCR_TIMEOUT),  # 单页请求超时(秒)
     "unlimited_ocr_api_key": "",      # 服务端设了 --api-key 才需要（vLLM 默认不校验）
     # 数据来源路由：auto（本地没配置/没起来就自动切在线解析） / local / online。
-    # 不上面板，只通过 config.json / 环境变量 UNLIMITED_OCR_ROUTE 配置。
+    # 不上面板，只通过环境变量 UNLIMITED_OCR_ROUTE（或 `.env`）配置。
     "unlimited_ocr_route": "auto",
     # 在线解析（百度智能云「文档解析（Unlimited-OCR）」）凭据：本地服务不可用时用它兜底。
     # 不上面板；空 = 在线链路不可用（status 会提示）。
@@ -115,6 +106,7 @@ DEFAULT_OPTIONS: dict = {
     "text_in_image_overlap": 0.6,      # 行框被插图覆盖超过该比例 → 判为图内文字
 }
 
+# 解析选项 -> 环境变量名（与仓库根 `.env.example` 一一对应）
 _ENV_KEYS = {
     "backend": "PDF_PARSER_BACKEND",
     "local_device": "LOCAL_PARSER_DEVICE",
@@ -122,6 +114,10 @@ _ENV_KEYS = {
     "local_padding": "LOCAL_PARSER_PADDING",
     "local_temperature": "LOCAL_PARSER_TEMPERATURE",
     "local_max_tokens": "LOCAL_PARSER_MAX_TOKENS",
+    "local_keep_crops": "LOCAL_PARSER_KEEP_CROPS",
+    "local_min_figure_size": "LOCAL_PARSER_MIN_FIGURE_SIZE",
+    "local_max_figures": "LOCAL_PARSER_MAX_FIGURES",
+    "local_use_vector_figures": "LOCAL_PARSER_USE_VECTOR_FIGURES",
     "surya_url": "SURYA_INFERENCE_URL",
     "surya_backend": "SURYA_INFERENCE_BACKEND",
     "unlimited_ocr_url": "UNLIMITED_OCR_URL",
@@ -134,11 +130,16 @@ _ENV_KEYS = {
     "dpi": "PDF_PARSER_DPI",
     "image_dpi": "PDF_PARSER_IMAGE_DPI",
     "image_labels": "PDF_PARSER_IMAGE_LABELS",
+    "image_pad": "PDF_PARSER_IMAGE_PAD",
+    "min_image_size": "PDF_PARSER_MIN_IMAGE_SIZE",
+    "keep_html": "PDF_PARSER_KEEP_HTML",
+    "fallback": "PDF_PARSER_FALLBACK",
     "drop_text_in_images": "PDF_PARSER_DROP_TEXT_IN_IMAGES",
+    "text_in_image_overlap": "PDF_PARSER_TEXT_IN_IMAGE_OVERLAP",
 }
 
 def _to_bool(val, default: bool = False) -> bool:
-    """config.json / 环境变量里的 true/false/1/0/yes/no 统一成 bool。"""
+    """环境变量 / `.env` 里的 true/false/1/0/yes/no 统一成 bool。"""
     if isinstance(val, bool):
         return val
     if val is None:
@@ -167,16 +168,94 @@ def _resolve_image_labels(spec: Any = None) -> set[str]:
     return {str(s).strip() for s in spec if str(s).strip()}
 
 
+def _auto_backend(local_ready: bool, surya_ready: bool,
+                  unlimited_ready: bool) -> str:
+    """`auto` 的选择顺序：本地解析方案 → Surya 2 → Unlimited-OCR。"""
+    if local_ready:
+        return "pymupdf"
+    if surya_ready:
+        return "surya"
+    if unlimited_ready:
+        return "unlimited_ocr"
+    return "unavailable"
+
+
+def resolve_auto(opts: Optional[dict] = None) -> tuple[str, list[str]]:
+    """`backend=auto` 时挑一个**能连通**的后端，返回 `(后端, 告警)`。
+
+    顺序：本地解析方案 → Surya 2（服务探测 + 本机客户端依赖）→ Unlimited-OCR
+    （按 `UNLIMITED_OCR_ROUTE` 判断本地推理 / 在线凭据是否可用）。都不可用时仍回落
+    `pymupdf`，让调用方抛出原来那份“本地依赖 / 模型缺失”的明细。
+
+    探测会发 `GET /models`（超时见各客户端的 `PROBE_TIMEOUT`）——只在 auto 且本地
+    解析方案不可用时才会走到这里，正常情况下不增加上传延迟。
+    """
+    opts = dict(DEFAULT_OPTIONS if opts is None else opts)
+    try:
+        local = local_parse_status()
+    except Exception as exc:      # 探测本身出错不影响继续找别的后端
+        local = {"ready": False, "message": f"探测失败：{exc}"}
+    if local.get("ready"):
+        return "pymupdf", []
+
+    warnings = ["自动选择：本地解析方案不可用（" + str(local.get("message") or "") + "）"]
+
+    s_ok = c_ok = False
+    try:
+        s_ok, s_msg = surya_check(opts.get("surya_url") or DEFAULT_SURYA_URL,
+                                  timeout=SURYA_PROBE_TIMEOUT)
+    except Exception as exc:
+        s_msg = f"探测失败：{exc}"
+    try:
+        c_ok, c_msg = surya_client_ready()
+    except Exception as exc:
+        c_msg = f"客户端依赖探测失败：{exc}"
+    if s_ok and c_ok:
+        warnings.append("自动选择：已改用 Surya 2 整页 OCR（"
+                        + str(opts.get("surya_url") or DEFAULT_SURYA_URL) + "）")
+        return "surya", warnings
+
+    u_ok = o_ok = False
+    try:
+        u_ok, u_msg = unlimited_ocr_check(
+            opts.get("unlimited_ocr_url") or DEFAULT_UNLIMITED_OCR_URL,
+            opts.get("unlimited_ocr_model") or DEFAULT_UNLIMITED_OCR_MODEL,
+            timeout=UNLIMITED_OCR_PROBE_TIMEOUT)
+    except Exception as exc:
+        u_msg = f"探测失败：{exc}"
+    try:
+        o_ok, o_msg = unlimited_ocr_online_available(opts)
+    except Exception as exc:
+        o_msg = f"在线解析不可用：{exc}"
+    route = str(opts.get("unlimited_ocr_route") or "auto").strip().lower()
+    if route == "online":
+        ocr_ok, source = o_ok, "在线解析，按页计费"
+    elif route == "local":
+        ocr_ok, source = u_ok, "本地推理服务"
+    else:
+        ocr_ok = bool(u_ok or o_ok)
+        source = "本地推理服务" if u_ok else "在线解析，按页计费"
+    if ocr_ok:
+        warnings.append(f"自动选择：已改用 Unlimited-OCR（{source}）")
+        return "unlimited_ocr", warnings
+
+    warnings.append("自动选择：Surya 2（" + str(s_msg) + " / " + str(c_msg) + "）与 "
+                    "Unlimited-OCR（" + str(u_msg) + " / " + str(o_msg) + "）也不可用，"
+                    "仍回落到本地解析方案")
+    return "pymupdf", warnings
+
+
 def load_options(config_file: Optional[Path] = None,
                  overrides: Optional[dict] = None,
                  backend: Optional[str] = None,
                  account_options: Optional[dict] = None) -> tuple[dict, list[str]]:
-    """合并解析配置：默认值 < config.json < 账号设置 < 环境变量 < 显式参数。"""
+    """合并解析配置：默认值 < 旧配置文件(仅显式传入时) < 账号设置 < 环境变量/.env < 显式参数。"""
     opts = dict(DEFAULT_OPTIONS)
     warnings: list[str] = []
 
-    cfg_file = Path(config_file) if config_file else CONFIG_FILE
-    if cfg_file.exists():
+    # `config_file` 仅为兼容旧调用方保留：正常服务/解析不再传它，参数全部来自环境变量。
+    cfg_file = Path(config_file) if config_file else None
+    if cfg_file is not None and cfg_file.exists():
         try:
             raw = json.loads(cfg_file.read_text(encoding="utf-8"))
             section = raw.get("parser") or {}
@@ -189,19 +268,15 @@ def load_options(config_file: Optional[Path] = None,
                 warnings.append("解析配置项 local_image_fallback 已停用；"
                                 "Figure 图片只使用解析器返回的裁图")
         except Exception as exc:
-            warnings.append(f"读取解析配置 {cfg_file} 失败，使用默认值：{exc}")
-    elif not os.environ.get(_ENV_KEYS["backend"]):
-        # 没配置文件、又没环境变量覆盖 → 这次解析用的是内置默认值。以前这里完全静默，
-        # 于是“手动选后端不生效”无从下手；现在跟着解析结果一起报出来(落在 doc.json
-        # 的 warnings 里)。
-        warnings.append(f"未找到解析配置 {cfg_file}，本次按内置默认值或账号设置解析")
+            warnings.append(f"读取旧解析配置 {cfg_file} 失败，使用默认值：{exc}")
 
     if account_options:
         opts.update({k: v for k, v in account_options.items()
                      if k in opts and v is not None})
 
+    # 环境变量（进程环境 > `.env`）优先于账号设置：显式设了就锁定该后端，面板会提示
     for key, env in _ENV_KEYS.items():
-        val = os.environ.get(env)
+        val = env_value(env)
         if val:
             opts[key] = val
     if overrides:
@@ -290,7 +365,8 @@ def status(config_file: Optional[Path] = None,
 
     返回字段是对外契约（前端 `common.js::renderParser` 在读）：
       * `effective` —— 实际生效的版式后端：`pymupdf`（本地解析方案）/ `surya` /
-        `unlimited_ocr`；本机缺少本地模型依赖时本地方案为 `unavailable`；
+        `unlimited_ocr`；三者都不可用时为 `unavailable`。配置为 `auto` 时按
+        “本地方案 → Surya 2 → Unlimited-OCR（本地/在线）”的顺序选**能连通**的那个；
       * `local_ready` / `local_message` —— 本地解析方案的依赖与模型是否就绪
         （不导入 torch/texify/paddle，只看模块可否找到与权重文件是否齐全）；
       * `surya_ready` 是**真探测**（`GET /models`）**且**本机 surya-ocr 客户端依赖
@@ -332,6 +408,16 @@ def status(config_file: Optional[Path] = None,
                  else ("local" if u_ok else "online"))
 
     backend = opts["backend"]
+    surya_ok = bool(s_ok and c_ok)
+    # Unlimited-OCR 是否“能用”：受 UNLIMITED_OCR_ROUTE 约束
+    if route_pref == "online":
+        unlimited_ok = bool(o_ok)
+    elif route_pref == "local":
+        unlimited_ok = bool(u_ok)
+    else:
+        unlimited_ok = bool(u_ok or o_ok)
+    # auto：按「本地方案 → Surya → Unlimited-OCR」顺序选能连通的那个
+    auto_eff = _auto_backend(local["ready"], surya_ok, unlimited_ok)
     if backend == "surya":
         if s_ok and c_ok:
             message = ("文字版式、公式（<math>→LaTeX）与插图由 Surya 2 整页 OCR 提供，"
@@ -356,14 +442,27 @@ def status(config_file: Optional[Path] = None,
             message = ("文字、公式（LaTeX）、表格与插图由 Unlimited-OCR 整页 OCR 提供，"
                        "前端按 Unlimited-OCR 数据独立渲染")
         elif o_ok:
-            message = ("本地 Unlimited-OCR 推理服务未配置 / 未就绪，解析会自动改用在线解析"
-                       "（百度智能云「文档解析（Unlimited-OCR）」，按页计费）；"
-                       "前端渲染路径不变")
+            # 上面两行已给出状态明细，这里只留一句简单解释，避免重复。
+            message = "本地推理服务未就绪，已自动改用在线解析（按页计费）"
         else:
             message = ("解析后端现为 unlimited_ocr，但本地推理服务与在线解析都不可用"
                        " —— 上传 / 重解析会失败（见下方明细）")
     else:
-        if local["ready"]:
+        if backend == "auto":
+            if auto_eff == "pymupdf":
+                message = ("自动选择：本地解析方案就绪（PyMuPDF 版式 + texify 公式识别 + "
+                           "OXR 版面分析 + SLANet 表格识别）；公式用页面覆盖层渲染")
+            elif auto_eff == "surya":
+                message = ("自动选择：本地解析方案不可用，已改用 Surya 2 整页 OCR"
+                           "（推理服务可连通）")
+            elif auto_eff == "unlimited_ocr":
+                message = ("自动选择：本地解析方案与 Surya 均不可用，已改用 Unlimited-OCR"
+                           + ("（本地推理服务）" if u_ok else
+                              "（在线解析，按页计费）"))
+            else:
+                message = ("自动选择：本地解析方案、Surya 2、Unlimited-OCR 均不可用："
+                           + local["message"] + "；上传 / 重解析会失败（见下方明细）")
+        elif local["ready"]:
             message = ("本地解析方案：PyMuPDF 版式 + texify 公式识别 + "
                        "OXR 版面分析 + SLANet 表格识别；公式用页面覆盖层渲染")
         else:
@@ -371,16 +470,19 @@ def status(config_file: Optional[Path] = None,
                        + local["message"] + "；上传 / 重解析会失败（见下方明细）")
     effective = ("surya" if backend == "surya"
                  else "unlimited_ocr" if backend == "unlimited_ocr"
+                 else auto_eff if backend == "auto"
                  else "pymupdf" if local["ready"] else "unavailable")
     return {
         "backend": backend,              # 用户保存的解析后端
         # 实际生效的版式后端：pymupdf（本地解析方案）/ surya / unlimited_ocr
         "effective": effective,
+        # auto 时它会自动选一个能连通的后端（非 auto 时空串）
+        "auto_effective": auto_eff if backend == "auto" else "",
         "local_ready": bool(local["ready"]),
         "local_message": local["message"],
         "local_missing": list(local.get("missing") or []),
         "local_model_dir": local.get("model_dir") or "",
-        "env_override": bool(os.environ.get(_ENV_KEYS["backend"])),
+        "env_override": bool(env_value(_ENV_KEYS["backend"])),
         "surya_url": opts["surya_url"],
         "surya_backend": opts["surya_backend"],
         # 服务端 + 客户端都就绪才算"能用"；细分给 surya_service_ready / client_ready

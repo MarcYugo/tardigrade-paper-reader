@@ -5,8 +5,7 @@
 > AI 辅助工具为 Deepseek-v4-flash/Deepseek-v4.1-flash/GPT-6-Luna + VScode copilot
 
 > 自用，需要者自取
-
-> 适用于个人/实验小组/小型实验室
+> （适用于个人/科研小组/小型实验室）
 
 ## 更新
 
@@ -74,6 +73,10 @@ timeline
              : 新增文献核验弹窗
              : 辅助阅读弹窗支持拖动调节
              : 胶囊卡片动画修补
+        12/8 : MongoDB 数据存储设计优化
+             : 配置改为环境变量方式
+             : Agent 辅助阅读改为异步
+             : LLM 服务商增加
 ```
 
 <details>
@@ -116,6 +119,8 @@ timeline
 11. [26/11/28] 增加 Agent 通信模块。
 
 12. [26/12/5] 通信模块传输层更改为 TLS 1.3 + 混合密钥交换；密钥存储改为摘要入库，存储hash后的密钥；文献核验弹窗；辅助阅读弹窗拖动调节功能；胶囊卡片动画修补
+
+13. [26/12/8] MongoDB数据存储设计优化；配置环境变量方式改变；agent辅助阅读改为异步；LLM服务商增加。
 
 </details>
 
@@ -355,7 +360,8 @@ flowchart TB
 </table>
 
 ## LLM 设置
-LLM 设置预设了OpenAI、Anthoripic、deepseek和本地模式可供选择，实现上来说没有固定base url，可以任意选择，能够保存的设置只有3套。
+LLM 设置预设了 <img src="./paper-trans-to-html/frontend/logo/provider/openai.svg"> `OpenAI`、<img src="./paper-trans-to-html/frontend/logo/provider/anthropic.svg"> `Anthoripic`、<img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`、<img src=".//paper-trans-to-html/frontend/logo/provider/grok.svg"> `Grok`、<img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`、<img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google` 和 `本地自建模式` 可供选择。
+> 实现上来说没有固定base url，可以任意选择，能够保存的设置只有3套。
 
 ## 使用功能
 

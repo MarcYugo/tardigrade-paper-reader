@@ -1,4 +1,4 @@
-"""学术库（OpenAlex / Semantic Scholar）配置：按账号存 + 回落环境变量，及 Agent 透传。"""
+"""学术库（OpenAlex / 网页搜索）配置：按账号存 + 回落环境变量，及 Agent 透传。"""
 import json
 import os
 import tempfile
@@ -6,9 +6,11 @@ import unittest
 from unittest import mock
 
 from backend.agents.skills import note_out as agent
+from backend import refs_search as rs
 from backend.settings import SettingsStore
 
-_ENV_NAMES = ("OPENALEX_API_KEY", "SEMANTIC_SCHOLAR_API_KEY", "SCHOLARLY_MAILTO")
+_ENV_NAMES = ("OPENALEX_API_KEY", "SCHOLARLY_MAILTO",
+              "WEB_SEARCH_PROVIDER", "WEB_SEARCH_API_KEY", "WEB_SEARCH_URL")
 
 
 class _Prefs:
@@ -63,9 +65,9 @@ class ScholarSettingsTest(unittest.TestCase):
     # ---------- 未配置 ----------
     def test_defaults_are_empty(self):
         merged = self.store.scholar_merged("alice")
-        self.assertEqual(merged, {"openalex_key": "", "semantic_scholar_key": "",
-                                  "s2_base_url": "https://s2api.ominiai.cn/s2",
-                                  "mailto": ""})
+        self.assertEqual(merged, {"openalex_key": "", "mailto": "",
+                                  "web_search_provider": "",
+                                  "web_search_key": "", "web_search_url": ""})
         desc = self.store.scholar_describe("alice")
         self.assertFalse(desc["openalex_key_set"])
         self.assertEqual(desc["sources"]["openalex_key"], "none")
@@ -79,7 +81,6 @@ class ScholarSettingsTest(unittest.TestCase):
         self.assertEqual(merged["mailto"], "me@example.com")
         desc = self.store.scholar_describe("alice")
         self.assertEqual(desc["sources"]["openalex_key"], "env")
-        self.assertEqual(desc["sources"]["semantic_scholar_key"], "none")
         self.assertTrue(desc["openalex_key_set"])
         self.assertEqual(desc["openalex_key_masked"], "env-****alex")
 
@@ -87,7 +88,7 @@ class ScholarSettingsTest(unittest.TestCase):
     def test_account_key_wins_and_is_masked(self):
         os.environ["OPENALEX_API_KEY"] = "env-openalex"
         self.store.save_scholar("alice", openalex_key="ziytsI8JZXTeLZlBzyaU88",
-                                semantic_scholar_key="sk-abcdefghijkl", user="alice")
+                                web_search_key="sk-abcdefghijkl", user="alice")
         desc = self.store.scholar_describe("alice")
         self.assertEqual(desc["sources"]["openalex_key"], "account")
         self.assertTrue(desc["from_ui"])
@@ -106,18 +107,20 @@ class ScholarSettingsTest(unittest.TestCase):
     # ---------- 只改一项不会把别的清掉 ----------
     def test_save_keeps_untouched_fields(self):
         self.store.save_scholar("alice", openalex_key="k1", mailto="a@b.c")
-        self.store.save_scholar("alice", semantic_scholar_key="k2")
+        self.store.save_scholar("alice", web_search_key="k2")
         merged = self.store.scholar_merged("alice")
         self.assertEqual(merged["openalex_key"], "k1")
         self.assertEqual(merged["mailto"], "a@b.c")
-        self.assertEqual(merged["semantic_scholar_key"], "k2")
+        self.assertEqual(merged["web_search_key"], "k2")
 
-    def test_s2_base_url_saved_and_validated(self):
-        self.store.save_scholar("alice", s2_base_url="https://proxy.example/s2")
-        self.assertEqual(self.store.scholar_describe("alice")["s2_base_url"],
-                         "https://proxy.example/s2")
+    def test_web_url_saved_and_validated(self):
+        self.store.save_scholar("alice", web_search_provider="custom",
+                                web_search_url="https://search.example/api")
+        desc = self.store.scholar_describe("alice")
+        self.assertEqual(desc["web_search_provider"], "custom")
+        self.assertEqual(desc["web_search_url"], "https://search.example/api")
         with self.assertRaises(ValueError):
-            self.store.save_scholar("alice", s2_base_url="proxy.example/s2")
+            self.store.save_scholar("alice", web_search_url="search.example/api")
 
     # ---------- 清空 → 回落环境变量 ----------
     def test_clear_falls_back_to_env(self):
@@ -178,50 +181,17 @@ class ScholarAgentConfigTest(unittest.TestCase):
 
     def test_probe_scholar_shape(self):
         ok = lambda q, rows=3, cfg=None: ([{"title": "Attention is all you need"}], "")
-        with mock.patch.object(agent, "_openalex_search", ok), \
-                mock.patch.object(agent, "_semantic_search", ok), \
-                mock.patch.object(agent, "_arxiv_search", ok), \
-                mock.patch.object(agent, "_crossref_search", ok):
-            result = agent.probe_scholar({agent.CFG_OPENALEX: "k"})
+        with mock.patch.object(rs, "_openalex_search", ok), \
+                mock.patch.object(rs, "_arxiv_search", ok), \
+                mock.patch.object(rs, "_crossref_search", ok), \
+                mock.patch.object(rs, "_web_search", ok):
+            result = rs.probe_scholar({agent.CFG_OPENALEX: "k"})
         self.assertTrue(result["ok"])
         self.assertEqual([c["name"] for c in result["checks"]],
-                         ["openalex", "semantic_scholar", "arxiv", "crossref"])
+                         ["openalex", "crossref", "arxiv", "web"])
         self.assertTrue(result["checks"][0]["keyed"])
         self.assertIsNone(result["checks"][2]["keyed"])      # arXiv 不需要 key
-        self.assertEqual(result["checks"][1]["base"], agent.S2_DEFAULT_BASE)
-
-    def test_s2_default_base_consistent_with_settings(self):
-        from backend import settings as st
-        self.assertEqual(agent.S2_DEFAULT_BASE, st.S2_DEFAULT_BASE)
-
-    def _s2_headers(self, base: str, key: str = "sk-x"):
-        seen = {}
-
-        def fake_json(url, params=None, timeout=8.0, *, headers=None, retries=1,
-                      source=""):
-            seen["url"] = url
-            seen["headers"] = dict(headers or {})
-            return {"data": []}, ""
-
-        cfg = {agent.CFG_S2: key, agent.CFG_S2_BASE: base}
-        with mock.patch.object(agent, "_s2_gate"), \
-                mock.patch.object(agent, "_http_json", fake_json):
-            agent._semantic_search("attention", 1, cfg)
-        return seen
-
-    def test_s2_proxy_uses_bearer_token(self):
-        seen = self._s2_headers("https://proxy.example/s2/")
-        self.assertEqual(seen["url"],
-                         "https://proxy.example/s2/graph/v1/paper/search")
-        self.assertEqual(seen["headers"].get("Authorization"), "Bearer sk-x")
-        self.assertNotIn("x-api-key", seen["headers"])
-
-    def test_s2_official_uses_x_api_key(self):
-        seen = self._s2_headers("https://api.semanticscholar.org")
-        self.assertEqual(seen["url"],
-                         "https://api.semanticscholar.org/graph/v1/paper/search")
-        self.assertEqual(seen["headers"].get("x-api-key"), "sk-x")
-        self.assertNotIn("Authorization", seen["headers"])
+        self.assertEqual(result["checks"][3]["provider"], "ddg（自动）")
 
 
 if __name__ == "__main__":

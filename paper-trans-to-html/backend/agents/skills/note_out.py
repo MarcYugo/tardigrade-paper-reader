@@ -5,8 +5,9 @@
 工具循环交给 `run_tool_loop()`（阻塞模式）。`note_out.py` 的 agent 模式会调用它：
 
 1. 带着论文标题 / 摘要 / 正文 / 参考文献 / 笔记，告诉模型可以调用两个**只读工具**：
-   * `verify_reference`：按标题、作者、年份、DOI、arXiv 号，在 Crossref、OpenAlex、
-     Semantic Scholar、arXiv 上检索，判断这条参考文献是否真实存在；
+   * `verify_reference`：按标题、作者、年份、DOI、arXiv 号，在 OpenAlex、Crossref、
+     arXiv 与网页搜索（Bing / Serper / Brave / Tavily / DuckDuckGo）上检索，
+     判断这条参考文献是否真实存在；
    * `find_code_repository`：从论文正文与笔记里提取 GitHub / GitLab 等代码地址，
      联网确认仓库可达；正文里没有时，还能按标题去 GitHub 搜一次仓库。
 2. 工具结果只作为**证据**记下来（不直接写正文），最后再用一次结构化 JSON 调用，
@@ -20,17 +21,19 @@
 
 **参考文献是全量核验的**（2026-11）：进模型之前先由 `_verify_all_references()`
 把整张列表（上限 `MAX_AUTO_VERIFY` 条、并发 `AUTO_VERIFY_WORKERS` 条、
-总时长 `AUTO_VERIFY_DEADLINE` 秒）逐条查一遍，统计「检索到且信息对得上」
+总时长 `AUTO_VERIFY_DEADLINE` 秒）逐条查一遍：每条按
+**OpenAlex → Crossref → arXiv → 网页搜索** 顺序检索，达到阈值（默认 0.68）即停；
+全都没通过时保留置信度最高的那一条（实现见 `backend/refs_search.py`）。
+统计「检索到且信息对得上」
 （verified + likely）的条数写进报告的 `references_stats`；模型只负责复核
 其中没过的那几条（最多 4 条），不再由它挑「值得核验的」。
 环境变量 `NOTE_OUT_VERIFY_ALL=0` 可关闭全量核验（离线环境/测试用）。
 
-**核验结果会缓存**（2026-11）：结论按「论文 doc_id + 参考文献指纹 + 学术库配置」
-落在存储里（`store.get_refcheck` / `set_refcheck`），之后的导出（包括并发导出同一篇
-论文的其它请求）**只补查没有结论的那几条**，不再每条都联网重查 —— 这也是
-`mode=agent` 导出第二次起能快一个量级的原因。`verified` / `likely` 一直复用；
-`not_found` 复用 `NOTE_OUT_REF_CACHE_DAYS`（默认 7 天）；`unverified` 不复用。
-`NOTE_OUT_REF_CACHE=0` 关闭缓存，调用方也可传 `refresh_ref_cache=True` 强制重查。
+**核验结果只有一份**：与阅读页（`backend/ref_verify.py`）共用 `refverify` 存储
+（按原文哈希对齐、存原始证据）。先看阅读页再导出，导出直接复用、不再联网；
+反过来（先导出再打开阅读页）也一样能看到结果。复用规则：`verified` / `likely`
+永久复用，`not_found` 复用 7 天，`unverified` 下次重查。
+`NOTE_OUT_REF_CACHE=0` 关闭复用，调用方也可传 `refresh_ref_cache=True` 强制重查。
 
 设计原则：
 
@@ -52,35 +55,28 @@
 """
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import logging
-import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any
-from urllib.parse import quote
-from xml.etree import ElementTree
 
 import httpx
 
+from ... import locks
 from ...envfile import env_value as _env_value
 from ..agent import Skill, blocking_completion, run_tool_loop
 from ..llm import LlmClient, LlmUnavailable
+from .note_out_links import _clean_code_url, _valid_code_url, extract_code_links
+from .note_out_parse import (_find_arxiv, _find_doi, _find_year, _guess_authors,
+                             _guess_title, _norm_text, _title_key)
 
 log = logging.getLogger(__name__)
 
-# 学术库密钥的配置名（`.env` / 进程环境变量 / 账号设置都用这三个名字）
+# 学术库密钥的配置名（`.env` / 进程环境变量 / 账号设置都用这几个名字）
 CFG_OPENALEX = "OPENALEX_API_KEY"
-CFG_S2 = "SEMANTIC_SCHOLAR_API_KEY"
 CFG_MAILTO = "SCHOLARLY_MAILTO"
-CFG_S2_BASE = "SEMANTIC_SCHOLAR_BASE_URL"
-# Semantic Scholar 服务地址：官方直连经常 429 / 国内不通，默认走兼容代理
-# （地址只到 `/s2`，后面接 `/graph/v1/…`；鉴权用 `Authorization: Bearer <令牌>`）
-S2_DEFAULT_BASE = "https://s2api.ominiai.cn/s2"
-S2_OFFICIAL_HOST = "api.semanticscholar.org"
 
 
 # =====================================================================
@@ -93,7 +89,8 @@ NOTE_OUT_TOOLS = [
             "name": "verify_reference",
             "description": (
                 "核验一条参考文献是否真实存在：按标题/作者/年份/DOI/arXiv 号，"
-                "检索 Crossref、OpenAlex、Semantic Scholar 与 arXiv。"
+                "依次检索 OpenAlex、Crossref、arXiv 与网页搜索（自动 DuckDuckGo，"
+                "也可配 Bing/Serper/Brave/Tavily）。"
                 "返回 verified（确认存在）/ likely（高度疑似）/ not_found（没查到）/ "
                 "unverified（网络不可用，无法判断）。"
             ),
@@ -112,6 +109,15 @@ NOTE_OUT_TOOLS = [
                     "year": {"type": "integer", "description": "发表年份（可空）"},
                     "doi": {"type": "string", "description": "DOI（可空）"},
                     "arxiv": {"type": "string", "description": "arXiv 编号，如 2301.12345（可空）"},
+                    "engine": {
+                        "type": "string",
+                        "enum": ["auto", "openalex", "crossref", "arxiv", "bing"],
+                        "description": (
+                            "用哪个检索源（可省略）。auto = OpenAlex→Crossref→arXiv→网页搜索，"
+                            "命中即停；openalex 覆盖广；crossref 适合有 DOI 的期刊/会议；"
+                            "arxiv 适合 CS/物理预印本；bing 用于技术报告/书籍/网页。"
+                        ),
+                    },
                 },
                 "required": ["reference_id"],
                 "additionalProperties": False,
@@ -150,50 +156,44 @@ NOTE_OUT_TOOLS = [
 #  提示词
 # =====================================================================
 _AGENT_SYSTEM = (
-    "你是论文阅读助手，负责在「笔记导出」之前做一轮核查。你可以调用两个工具：\n"
-    "1. verify_reference：核验单条参考文献是否真实存在；\n"
-    "2. find_code_repository：提取并确认论文的代码仓库地址。\n"
-    "工作方式（重要）：参考文献**已经由系统自动全量核验**，结果见「参考文献自动核验」"
-    "一节，你**不需要**再逐条核验。\n"
-    "- 如果那一节里列出了「需要复核的条目」（not_found / likely / unverified），"
-    "挑最多 4 条，用 verify_reference 换一种检索词再查一次（可选）；\n"
-    "- 然后调用一次 find_code_repository 找代码。\n"
-    "规则：\n"
-    "- 工具没返回的结果不要编造；网络不可用时如实说明「无法核验」。\n"
-    "- 不要写最终报告，完成工具调用后直接结束；系统会根据证据生成结构化报告。\n"
+    "你是论文阅读助手，导出笔记前做一轮核查。可用两个工具：\n"
+    "1. verify_reference：核验单条参考文献是否存在；\n"
+    "2. find_code_repository：提取并确认代码仓库地址。\n"
+    "注意：参考文献已由系统全量核验（见「参考文献自动核验」一节），不要逐条重查。\n"
+    "- 只对「需要复核的条目」（not_found / likely / unverified）挑最多 4 条，"
+    "换检索词再查一次（可选）。可按需指定 `engine`：arxiv 适合预印本/CS/物理，"
+    "crossref 适合有 DOI 的期刊会议，openalex 覆盖最广，bing 适合技术报告/书籍/网页，"
+    "不确定就省略（auto）。\n"
+    "- 再调用一次 find_code_repository 找代码。\n"
+    "规则：不要编造工具未返回的结果；网络不可用时说明「无法核验」；"
+    "不要写报告，完成工具调用后立即结束。\n"
 )
 
 _REPORT_SYSTEM = (
-    "你是论文阅读助手。论文的**分节结构、页数、笔记统计、参考文献结构检查**已由系统用"
-    "机械导出算好（导出 JSON 的 `report` 里已有这些字段），你**不需要复述它们**，"
-    "只写「AI 分析部分」。下面给出论文的分节内容、用户的笔记、以及刚才工具核验得到的证据。"
-    "请据此写一份**中文**分析，帮助用户回顾这篇论文和他的笔记。\n"
+    "你是论文阅读助手。分节结构、页数、笔记统计、参考文献结构检查已由机械导出算好"
+    "（见 `report` 字段），不要复述；你只写「AI 分析部分」。"
+    "根据分节内容、用户笔记和工具核验证据，写一份**中文**分析。\n"
     "要求：\n"
-    "1. 只依据给定内容，不要编造论文里没有的结论；正文被截断时不要假装看过全文。\n"
-    "2. `summary`：200~300 字，说明这篇论文研究什么、怎么做、主要结论，以及用户的笔记集中在哪些点。\n"
-    "3. `paper_overview`：包含 problem（问题）、method（方法）、contributions（贡献数组）、"
-    "findings（发现/结论数组）、limitations（局限数组，没有就给空数组）。\n"
-    "4. `notes_analysis`：整理**用户的笔记**（不是复述论文）：overview（3~5 句）、"
-    "themes（[{title, points[]}]）、connections（关联/冲突）、questions（还没想清楚）、"
-    "next（下一步可以做什么）。**只要用户有笔记就必须写**（至少 overview + 1 个主题），"
+    "1. 只依据给定内容，不编造；正文被截断时不要假装看过全文。\n"
+    "2. `summary`：200~300 字，写研究问题、方法、主要结论，以及笔记集中在哪些点。\n"
+    "3. `paper_overview`：problem、method、contributions[]、findings[]、"
+    "limitations[]（没有就给空数组）。\n"
+    "4. `notes_analysis`：整理**用户笔记**（不是复述论文）：overview（3~5 句）、"
+    "themes[{title, points[]}]、connections、questions、next。"
+    "**只要用户有笔记就必须写**（至少 overview + 1 个主题），"
     "这是导出 JSON 与图片第三栏「AI 整理笔记」的唯一来源，不能返回空对象；"
-    "只有完全没有笔记时才全部留空。\n"
-    "5. `references_review`：**只列需要人工复核的条目**（status 为 not_found / likely / "
-    "unverified），每条 {id, status, note}；status 只能取这四个值且必须与证据一致，"
-    "不能自己改。verified 的条目由系统自动补全，你不要写。**note 只写结论/说明，"
-    "不要写相似度** —— 相似度（`similarity`）与相似度统计（`references_review_summary`）"
-    "由系统按证据自动补全。\n"
-    "6. `code_repositories`：只写证据里出现过的仓库 {url, verified, note}；"
-    "没有就返回空数组。\n"
-    "7. `conclusion`：一段总结（100~200 字）；`next_steps`：3~6 条可执行建议。\n"
-    "8. 参考文献核验统计（total / checked / matched / verified / likely / not_found / "
-    "unverified）已由系统写进机械报告。写 summary / conclusion 时可以直接引用"
-    "这些数字（尤其是「检索到且信息对得上」的 `matched` 条数），**不要自己计算或编造数字**，"
-    "也不要再单独输出一份统计。\n"
+    "完全没有笔记时才全部留空。\n"
+    "5. `references_review`：**只列需人工复核的条目**（not_found / likely / unverified），"
+    "每条 {id, status, note}；status 必须与证据一致、不能改写；"
+    "verified 的条目由系统补全，不要写。**note 只写结论/说明，不要写相似度** —— "
+    "`similarity` 与相似度统计由系统按证据自动补全。\n"
+    "6. `code_repositories`：只写证据里出现过的仓库 {url, verified, note}，没有就给空数组。\n"
+    "7. `conclusion`：100~200 字总结；`next_steps`：3~6 条可执行建议。\n"
+    "8. 核验统计（total / checked / matched / verified / likely / not_found / unverified）"
+    "已由系统写好，引用时直接用给定数字（尤其 `matched`），**不要自己计算或另出统计**。\n"
     "9. 没有内容的字段返回空数组或空字符串，不要写「暂无」「无」之类的占位符。\n"
-    "10. 数学公式一律用 LaTeX：行内 `$…$`、独立成行 `$$…$$`；**不要**用反引号代码或纯文本写公式。\n"
-    "11. **输出要精简**：整份 JSON 控制在 2000 字以内，条目不要堆砌（每个数组最多 6 条）"
-    "—— 输出过长会被截断成非法 JSON。\n"
+    "10. 公式用 LaTeX：行内 `$…$`、独立成行 `$$…$$`，不要用反引号或纯文本写公式。\n"
+    "11. **输出精简**：整份 JSON 控制在 2000 字以内，每个数组最多 6 条，避免被截断。\n"
     "只输出 JSON："
     "{\"summary\":\"…\","
     "\"paper_overview\":{\"problem\":\"…\",\"method\":\"…\",\"contributions\":[],"
@@ -212,6 +212,10 @@ SKILL = Skill(
                  "再生成结构化分析报告。工具只读，联网失败不打断导出。"),
     system_prompt=_AGENT_SYSTEM,
     tools=tuple(NOTE_OUT_TOOLS),
+    # 导出是阻塞模式，不往外发事件；只关心工具对 state 的副作用
+    max_rounds=5,
+    max_calls=12,
+    temperature=0.3,
 )
 
 
@@ -225,12 +229,10 @@ MAX_REF_TEXT_CHARS = 600
 MAX_REFS = 60
 MAX_NOTES_ROWS = 120
 MAX_NOTE_CHARS = 1000
-MAX_TOOL_CALLS = 12
-MAX_TOOL_ROUNDS = 5
 MAX_TOOL_CANDIDATES = 4
 # 全量核验：默认把整张参考文献列表都查一遍（不依赖模型挑选）
 MAX_AUTO_VERIFY = 120        # 最多自动核验这么多条（再多也不会无限打外部接口）
-AUTO_VERIFY_WORKERS = 3      # 并发核验的文献条数（每条内部还会并发查 3 个库）
+AUTO_VERIFY_WORKERS = 3      # 并发核验的文献条数（每条内部按引擎顺序查，命中即停）
 AUTO_VERIFY_DEADLINE = 180.0  # 全量核验的总时长上限（秒），超时剩下的标 unverified
 
 # 参考文献核验缓存：同一篇论文只联网核验一次，结果落库（store.get/set_refcheck），
@@ -250,578 +252,23 @@ _UA = {
 # =====================================================================
 #  配置：账号设置 → 进程环境变量 → 仓库里的 .env
 # =====================================================================
-# 前端「设置 → 学术检索」里填的 key 存在账号记录里（`users.prefs.scholar`），
-# 由 `server/api/*` 拼成这个模块认识的字典传进来；没配就回落到环境变量 / `.env`。
-def _cfg_value(name: str, cfg: dict | None = None) -> str:
-    """学术库配置值：账号配置 → 环境变量 → `.env` → 空串。"""
-    if cfg:
-        value = str(cfg.get(name) or "").strip()
-        if value:
-            return value
-    return _env_value(name)
-
-
-def _polite_mailto(cfg: dict | None = None) -> str:
-    """学术库的「polite pool」邮箱（Crossref / OpenAlex 都认，限额更宽松）。"""
-    return _cfg_value(CFG_MAILTO, cfg) or "tardigrade@example.invalid"
-
-
-# 本轮已因限流熔断的学术库（由 `_verify_all_references` 每轮清空）
-_DOWN_SOURCES: set[str] = set()
+# 读配置（`_cfg_value` / `_polite_mailto`）与限流熔断状态统一由
+# `backend/refs_search.py` 提供，见下面的 import。
 
 
 # =====================================================================
-#  文本 / 代码链接
+#  参考文献检索（实现在 backend/refs_search.py）
 # =====================================================================
-_RE_CODE_URL = re.compile(
-    r"(?i)\bhttps?://(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|huggingface\.co)"
-    r"/[^\s)\]}>\"'，。；、]+")
-_RE_CODE_BARE = re.compile(
-    r"(?i)(?<![\w@/])(?:github\.com|gitlab\.com|bitbucket\.org|huggingface\.co)"
-    r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-# 这些不是“论文代码仓库”，是站点自身的功能页
-_CODE_FALSE_OWNERS = {
-    "about", "features", "pricing", "enterprise", "marketplace", "sponsors",
-    "topics", "collections", "settings", "login", "join", "site", "security",
-    "readme", "explore", "trending", "apps", "contact", "customer-stories",
-    "solutions", "resources", "docs", "help", "support", "pulls", "issues",
-}
-_TRAILING = ".,;:!?)]}>'\"，。；：！？）】》」』"
-
-
-def _clean_code_url(url: str) -> str:
-    url = str(url or "").strip().rstrip(_TRAILING)
-    if not re.match(r"(?i)^https?://", url):
-        url = "https://" + url
-    # 去掉末尾的 .git / 多余路径（保留 owner/repo 两层）
-    m = re.match(
-        r"(?i)^(https?://(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|"
-        r"huggingface\.co)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", url)
-    if m:
-        url = m.group(1)
-    return url.rstrip(_TRAILING)
-
-
-def extract_code_links(text: str) -> list[str]:
-    """从任意文本里提取代码仓库地址（去重、补 `https://`、裁到 owner/repo）。
-
-    这是**确定性**的：机械导出用它列出「论文里提到的代码地址」，
-    Agent 的工具也用它做第一轮候选（再去联网确认）。
-    """
-    found: list[str] = []
-    for m in _RE_CODE_URL.finditer(str(text or "")):
-        url = _clean_code_url(m.group(0))
-        if _valid_code_url(url):
-            found.append(url)
-    for m in _RE_CODE_BARE.finditer(str(text or "")):
-        url = _clean_code_url(m.group(0))
-        if _valid_code_url(url):
-            found.append(url)
-    out: list[str] = []
-    seen: set[str] = set()
-    for url in found:
-        key = url.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(url)
-    return out
-
-
-def _valid_code_url(url: str) -> bool:
-    m = re.match(
-        r"(?i)^https?://(?:www\.)?(github\.com|gitlab\.com|bitbucket\.org|huggingface\.co)"
-        r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$", url)
-    if not m:
-        return False
-    owner = m.group(2).lower()
-    repo = m.group(3).lower()
-    if owner in _CODE_FALSE_OWNERS or repo in (".", ".."):
-        return False
-    return True
-
-
-# =====================================================================
-#  工具实现：参考文献核验
-# =====================================================================
-def _norm_text(value: Any, limit: int = 1000) -> str:
-    return " ".join(str(value or "").split())[:limit]
-
-
-def _title_key(text: str) -> str:
-    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(text or "").lower())
-
-
-def _title_similarity(a: str, b: str) -> float:
-    ka, kb = _title_key(a), _title_key(b)
-    if not ka or not kb:
-        return 0.0
-    if ka == kb:
-        return 1.0
-    if len(ka) >= 20 and (ka in kb or kb in ka):
-        return 0.94
-    return difflib.SequenceMatcher(None, ka, kb).ratio()
-
-
-def _http_json(url: str, params: dict | None = None,
-               timeout: float = 8.0, *, headers: dict | None = None,
-               retries: int = 1, source: str = "") -> tuple[dict | None, str]:
-    """GET 一个 JSON 接口；失败返回 `(None, 原因)`，绝不抛异常。
-
-    429 / 5xx 会退避重试一次 —— 学术库（尤其是 Semantic Scholar）限流很常见，
-    不重试的话一次抖动就会白白把真实存在的文献记成「没查到」。
-    连续 429 的库会被熔断（本轮不再请求），免得几十条文献全在等限流。
-    """
-    request_headers = dict(_UA)
-    if headers:
-        request_headers.update(headers)
-    delay = 0.8
-    last = ""
-    for attempt in range(retries + 1):
-        try:
-            resp = httpx.get(url, params=params, headers=request_headers,
-                             timeout=timeout, follow_redirects=True)
-            if resp.status_code == 200:
-                data = resp.json()
-                return (data if isinstance(data, dict) else None), ""
-            last = f"HTTP {resp.status_code}"
-            if resp.status_code == 429 and source:
-                _DOWN_SOURCES.add(source)      # 额度用完/被限流：本轮不再打它
-            if resp.status_code != 429 and resp.status_code < 500:
-                return None, last          # 4xx（除了限流）重试也没用
-        except Exception as exc:                       # 网络 / 解析 / 超时
-            last = f"{type(exc).__name__}: {exc}"[:200]
-        if attempt < retries:
-            time.sleep(delay)
-            delay *= 2
-    return None, last
-
-
-def _source_ready(name: str) -> bool:
-    """这个学术库本轮还能不能请求（被 429 熔断的就不打丁）。"""
-    return name not in _DOWN_SOURCES
-
-
-def _crossref_work(item: dict) -> dict | None:
-    if not isinstance(item, dict):
-        return None
-    title = item.get("title")
-    if isinstance(title, list):
-        title = title[0] if title else ""
-    year = ""
-    issued = item.get("issued")
-    if isinstance(issued, dict):
-        parts = issued.get("date-parts")
-        if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]:
-            year = parts[0][0]
-    authors = []
-    for a in item.get("author") or []:
-        if not isinstance(a, dict):
-            continue
-        name = " ".join(x for x in (a.get("given"), a.get("family")) if x)
-        if name:
-            authors.append(name)
-    doi = str(item.get("DOI") or "").strip()
-    return {
-        "title": _norm_text(title, 500),
-        "year": int(year) if str(year).isdigit() else None,
-        "authors": authors[:8],
-        "doi": doi,
-        "url": ("https://doi.org/" + doi) if doi else _norm_text(item.get("URL"), 300),
-        "venue": _norm_text((item.get("container-title") or [""])[0]
-                            if isinstance(item.get("container-title"), list)
-                            else item.get("container-title"), 200),
-        "source": "crossref",
-    }
-
-
-def _openalex_work(item: dict) -> dict | None:
-    if not isinstance(item, dict):
-        return None
-    authors = []
-    for a in item.get("authorships") or []:
-        if not isinstance(a, dict):
-            continue
-        name = ((a.get("author") or {}).get("display_name")
-                if isinstance(a.get("author"), dict) else "")
-        if name:
-            authors.append(name)
-    doi = _norm_text(item.get("doi"), 200).replace("https://doi.org/", "")
-    year = item.get("publication_year")
-    location = item.get("primary_location")
-    source = location.get("source") if isinstance(location, dict) else None
-    venue = source.get("display_name") if isinstance(source, dict) else ""
-    return {
-        "title": _norm_text(item.get("display_name") or item.get("title"), 500),
-        "year": int(year) if isinstance(year, int) else None,
-        "authors": authors[:8],
-        "doi": doi,
-        "url": _norm_text(item.get("id") or item.get("doi"), 300),
-        "venue": _norm_text(venue, 200),
-        "source": "openalex",
-    }
-
-
-def _semantic_work(item: dict) -> dict | None:
-    if not isinstance(item, dict):
-        return None
-    authors = [str((a or {}).get("name") or "") for a in item.get("authors") or []
-               if isinstance(a, dict)]
-    ids = item.get("externalIds") if isinstance(item.get("externalIds"), dict) else {}
-    return {
-        "title": _norm_text(item.get("title"), 500),
-        "year": item.get("year") if isinstance(item.get("year"), int) else None,
-        "authors": [a for a in authors if a][:8],
-        "doi": _norm_text(ids.get("DOI"), 200),
-        "url": _norm_text(item.get("url"), 300),
-        "venue": _norm_text(item.get("venue"), 200),
-        "source": "semantic_scholar",
-    }
-
-
-def _crossref_search(query: str, rows: int = 3,
-                     cfg: dict | None = None) -> tuple[list[dict], str]:
-    data, err = _http_json(
-        "https://api.crossref.org/works",
-        {"query.bibliographic": query, "rows": rows, "mailto": _polite_mailto(cfg),
-         "select": "DOI,title,author,issued,container-title,URL"}, source="crossref")
-    if err:
-        return [], err
-    items = ((data or {}).get("message") or {}).get("items") or []
-    return [x for x in (_crossref_work(i) for i in items) if x], ""
-
-
-def _openalex_search(query: str, rows: int = 3,
-                     cfg: dict | None = None) -> tuple[list[dict], str]:
-    params = {"search": query, "per-page": rows, "mailto": _polite_mailto(cfg)}
-    key = _cfg_value(CFG_OPENALEX, cfg)
-    if key:                                # 没 key 时用的是全网共享的免费日额度
-        params["api_key"] = key
-    data, err = _http_json("https://api.openalex.org/works", params, source="openalex")
-    if err:
-        return [], err
-    return [x for x in (_openalex_work(i) for i in (data or {}).get("results") or [])
-            if x], ""
-
-
-def _s2_base(cfg: dict | None = None) -> str:
-    """Semantic Scholar 服务地址：账号配置 → 环境变量/.env → 内置默认（代理）。"""
-    return (_cfg_value(CFG_S2_BASE, cfg) or S2_DEFAULT_BASE).strip().rstrip("/")
-
-
-def _semantic_search(query: str, rows: int = 3,
-                     cfg: dict | None = None) -> tuple[list[dict], str]:
-    base = _s2_base(cfg)
-    official = S2_OFFICIAL_HOST in base
-    if official:
-        _s2_gate()                  # 官方免费池约 1 req/s，必须让一让；代理不用
-    headers = {}
-    key = _cfg_value(CFG_S2, cfg)
-    if key:
-        # 官方：x-api-key；自建/中转（如 s2api）：Authorization: Bearer <令牌>
-        if official:
-            headers["x-api-key"] = key
-        else:
-            headers["Authorization"] = "Bearer " + key
-    data, err = _http_json(
-        f"{base}/graph/v1/paper/search",
-        {"query": query, "limit": rows,
-         "fields": "title,year,authors,externalIds,url,venue"}, headers=headers,
-        source="semantic_scholar")
-    if err:
-        if err.startswith("HTTP 401"):
-            err += "（令牌无效或未配置，检查「设置 → 学术检索」里的 Semantic Scholar 令牌）"
-        return [], err
-    return [x for x in (_semantic_work(i) for i in (data or {}).get("data") or [])
-            if x], ""
-
-
-def _crossref_doi(doi: str, cfg: dict | None = None) -> tuple[dict | None, str]:
-    data, err = _http_json("https://api.crossref.org/works/" + quote(doi, safe=""),
-                           {"mailto": _polite_mailto(cfg)})
-    if err:
-        return None, err
-    return _crossref_work((data or {}).get("message") or {}), ""
-
-
-def _arxiv_lookup(arxiv_id: str) -> tuple[dict | None, str]:
-    """按 arXiv 编号查一条文献（Atom XML）。"""
-    try:
-        resp = httpx.get("https://export.arxiv.org/api/query",
-                         params={"id_list": arxiv_id}, headers=_UA, timeout=8.0,
-                         follow_redirects=True)
-        if resp.status_code != 200:
-            return None, f"HTTP {resp.status_code}"
-        root = ElementTree.fromstring(resp.content)
-        ns = {"a": "http://www.w3.org/2005/Atom"}
-        entry = root.find("a:entry", ns)
-        if entry is None:
-            return None, "没有找到该 arXiv 编号"
-        title = _norm_text(entry.findtext("a:title", default="", namespaces=ns), 500)
-        published = entry.findtext("a:published", default="", namespaces=ns)
-        authors = [_norm_text(a.findtext("a:name", default="", namespaces=ns), 200)
-                   for a in entry.findall("a:author", ns)]
-        link = entry.findtext("a:id", default="", namespaces=ns)
-        year = int(published[:4]) if published[:4].isdigit() else None
-        return {
-            "title": title,
-            "year": year,
-            "authors": [a for a in authors if a][:8],
-            "doi": "",
-            "url": _norm_text(link, 300),
-            "venue": "arXiv",
-            "source": "arxiv",
-        }, ""
-    except Exception as exc:
-        return None, f"{type(exc).__name__}: {exc}"[:200]
-
-
-def _arxiv_search(query: str, rows: int = 3) -> tuple[list[dict], str]:
-    """arXiv **标题检索**（Atom XML）。免费、无需 key，CS / ML 论文覆盖极好。"""
-    _arxiv_gate()
-    phrase = str(query or "").replace('"', " ").replace("\n", " ").strip()[:200]
-    if not phrase:
-        return [], "缺少检索词"
-    try:
-        resp = httpx.get("https://export.arxiv.org/api/query",
-                         params={"search_query": f'ti:"{phrase}"',
-                                 "max_results": rows},
-                         headers=_UA, timeout=12.0, follow_redirects=True)
-        if resp.status_code != 200:
-            if resp.status_code == 429:
-                _DOWN_SOURCES.add("arxiv")
-            return [], f"HTTP {resp.status_code}"
-        root = ElementTree.fromstring(resp.content)
-        ns = {"a": "http://www.w3.org/2005/Atom"}
-        found: list[dict] = []
-        for entry in root.findall("a:entry", ns):
-            title = _norm_text(entry.findtext("a:title", default="", namespaces=ns), 500)
-            if not title or title.lower() == "error":
-                continue
-            published = entry.findtext("a:published", default="", namespaces=ns)
-            authors = [_norm_text(a.findtext("a:name", default="", namespaces=ns), 200)
-                       for a in entry.findall("a:author", ns)]
-            found.append({
-                "title": title,
-                "year": int(published[:4]) if published[:4].isdigit() else None,
-                "authors": [a for a in authors if a][:8],
-                "doi": "",
-                "url": _norm_text(entry.findtext("a:id", default="", namespaces=ns), 300),
-                "venue": "arXiv",
-                "source": "arxiv",
-            })
-        return found, ""
-    except Exception as exc:
-        return [], f"{type(exc).__name__}: {exc}"[:200]
-
-
-PROBE_QUERY = "Attention is all you need"
-
-
-def probe_scholar(cfg: dict | None = None) -> dict:
-    """用一条公开论文探一下各学术库能不能用（设置里的「测试连接」）。
-
-    只发一次小请求，不改任何持久状态；被熔断的源会先临时放行再试。
-    返回 `{ok, message, checks:[{name, label, ok, count, error, keyed}]}`。
-    """
-    plan = (
-        ("openalex", "OpenAlex", CFG_OPENALEX,
-         lambda: _openalex_search(PROBE_QUERY, 1, cfg)),
-        ("semantic_scholar", "Semantic Scholar", CFG_S2,
-         lambda: _semantic_search(PROBE_QUERY, 1, cfg)),
-        ("arxiv", "arXiv", "", lambda: _arxiv_search(PROBE_QUERY, 1)),
-        ("crossref", "Crossref", CFG_MAILTO,
-         lambda: _crossref_search(PROBE_QUERY, 1, cfg)),
-    )
-    checks: list[dict] = []
-    for name, label, key_name, fn in plan:
-        _DOWN_SOURCES.discard(name)
-        keyed = bool(_cfg_value(key_name, cfg)) if key_name else None
-        try:
-            rows, err = fn()
-        except Exception as exc:
-            rows, err = [], f"{type(exc).__name__}: {exc}"[:200]
-        if err.startswith("HTTP 403") and keyed:
-            # 403 基本就是 Key 无效/过期，别让用户以为是网络问题
-            err += "（Key 被拒绝：可能已失效或没有权限，请重新申请）"
-        check = {
-            "name": name,
-            "label": label,
-            "ok": bool(rows) and not err,
-            "count": len(rows),
-            "error": err,
-            "keyed": keyed,
-        }
-        if name == "semantic_scholar":
-            check["base"] = _s2_base(cfg)
-        checks.append(check)
-    failed = [c["label"] for c in checks if not c["ok"]]
-    message = ("✅ 四个学术库都可用" if not failed
-               else "⚠️ 以下学术库当前不可用：" + "、".join(failed))
-    return {"ok": not failed, "message": message, "checks": checks}
-
-
-def _pick_best(query_title: str, candidates: list[dict], year: int | None = None
-               ) -> tuple[dict | None, float]:
-    best, best_score = None, 0.0
-    for cand in candidates:
-        score = _title_similarity(query_title, cand.get("title") or "")
-        cy = cand.get("year")
-        if year and isinstance(cy, int):
-            if year == cy:
-                score = min(1.0, score + 0.04)
-            elif abs(year - cy) <= 1:
-                score = min(1.0, score + 0.015)
-        if score > best_score:
-            best, best_score = cand, score
-    return best, best_score
-
-
-def _verify_reference(reference_id: int, *, title: str, authors: str, year: int | None,
-                      doi: str, arxiv: str, query: str,
-                      cfg: dict | None = None) -> dict:
-    """核验一条参考文献；返回工具结果（同时也是证据）。
-
-    `cfg` 是当前账号的学术库配置（`OPENALEX_API_KEY` / `SEMANTIC_SCHOLAR_API_KEY` /
-    `SCHOLARLY_MAILTO`）；不传就回落到环境变量 / `.env`。
-    """
-    query = _norm_text(query or title, 600)
-    candidates: list[dict] = []
-    errors: list[str] = []
-    sources: list[str] = []
-
-    # 1) DOI / arXiv 是强标识，优先精确查
-    if doi:
-        cand, err = _crossref_doi(doi, cfg)
-        if cand and cand.get("title"):
-            cand["doi"] = cand.get("doi") or doi
-            cand["match"] = "doi"
-            sources.append("crossref:doi")
-            return _reference_result(reference_id, query, [cand], "verified", sources, errors)
-        errors.append("DOI：" + (err or "没有查到"))
-    if arxiv:
-        cand, err = _arxiv_lookup(arxiv)
-        if cand and cand.get("title"):
-            cand["match"] = "arxiv"
-            sources.append("arxiv:id")
-            return _reference_result(reference_id, query, [cand], "verified", sources, errors)
-        errors.append("arXiv：" + (err or "没有查到"))
-
-    # 2) 标题 / 原文检索：三个学术库并发查（串行最坏要 24s，太慢）
-    search_text = " ".join(x for x in (title or query, authors, str(year or "")) if x)
-    if not search_text.strip():
-        return {"ok": False, "reference_id": reference_id,
-                "status": "unverified", "message": "缺少可检索的标题/作者/年份",
-                "candidates": [], "errors": errors}
-
-    # Crossref 吃「整条引用」最好；OpenAlex 用标题更准；
-    # Semantic Scholar 限流很严，只在前面两个都没找到确凿匹配时才用。
-    title_query = _norm_text(title or query, 600)
-    primary = (("crossref", search_text, _crossref_search),
-               ("openalex", title_query, _openalex_search))
-    skipped: list[str] = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = []
-        for name, text, fn in primary:
-            if not _source_ready(name):
-                skipped.append(name)          # 本轮已被限流熔断
-                continue
-            futures.append((name, pool.submit(fn, text, 3, cfg)))
-        for name, future in futures:
-            try:
-                got, err = future.result()
-            except Exception as exc:           # 工具函数本身已兜底，这里再兜一层
-                got, err = [], f"{type(exc).__name__}: {exc}"[:200]
-            if err:
-                errors.append(f"{name}：{err}")
-            if got:
-                sources.append(name)
-                candidates.extend(got)
-
-    best, score = _pick_best(title or query, candidates, year) if candidates \
-        else (None, 0.0)
-    # Crossref 对 arXiv / 会议论文的元数据经常很潦草，第二个免费源用 arXiv 标题检索
-    if score < 0.86 and _source_ready("arxiv"):
-        got, err = _arxiv_search(title_query, 3)
-        if err:
-            errors.append("arxiv：" + err)
-        if got:
-            sources.append("arxiv")
-            candidates.extend(got)
-            best, score = _pick_best(title or query, candidates, year)
-    if score < 0.86:
-        if _source_ready("semantic_scholar"):
-            got, err = _semantic_search(title_query, 3, cfg)
-            if err:
-                errors.append("semantic_scholar：" + err)
-            if got:
-                sources.append("semantic_scholar")
-                candidates.extend(got)
-                best, score = _pick_best(title or query, candidates, year)
-        else:
-            skipped.append("semantic_scholar")
-
-    if not candidates:
-        return {"ok": True, "reference_id": reference_id, "status": "unverified",
-                "message": "所有学术库都没有返回结果（可能是网络不可用/被限流）",
-                "query": query, "candidates": [], "errors": errors[:6]}
-    if score >= 0.86:
-        status = "verified"
-    elif score >= 0.68:
-        status = "likely"
-    else:
-        status = "not_found"
-    return _reference_result(reference_id, query, candidates, status, sources, errors,
-                             best=best, score=score, skipped=skipped)
-
-
-def _reference_result(reference_id: int, query: str, candidates: list[dict], status: str,
-                      sources: list[str], errors: list[str], *,
-                      best: dict | None = None, score: float = 0.0,
-                      skipped: list[str] | None = None) -> dict:
-    if best is None and candidates:
-        best, score = _pick_best(query, candidates)
-    top: list[dict] = []
-    seen: set[str] = set()
-    for cand in sorted(candidates, key=lambda c: _title_similarity(
-            query, c.get("title") or ""), reverse=True)[:MAX_TOOL_CANDIDATES]:
-        key = (cand.get("doi") or cand.get("url") or cand.get("title") or "").lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        top.append({
-            "title": _norm_text(cand.get("title"), 300),
-            "year": cand.get("year"),
-            "authors": (cand.get("authors") or [])[:4],
-            "doi": _norm_text(cand.get("doi"), 120),
-            "url": _norm_text(cand.get("url"), 300),
-            "venue": _norm_text(cand.get("venue"), 160),
-            "source": cand.get("source") or "",
-        })
-    msg = {
-        "verified": "已确认这条文献存在",
-        "likely": "检索到高度相似的文献，但标题/年份不是完全一致",
-        "not_found": "学术库里没有检索到匹配的文献",
-        "unverified": "无法完成核验",
-    }.get(status, "无法完成核验")
-    return {
-        "ok": True,
-        "reference_id": reference_id,
-        "status": status,
-        "message": msg,
-        "query": _norm_text(query, 400),
-        "best": ({
-            "title": _norm_text(best.get("title"), 300),
-            "year": best.get("year"),
-            "doi": _norm_text(best.get("doi"), 120),
-            "url": _norm_text(best.get("url"), 300),
-            "similarity": round(float(score), 3),
-        } if best else None),
-        "candidates": top,
-        "sources": sources,
-        "sources_skipped": skipped or [],
-        "errors": errors[:6],
-    }
+# 阅读页（ref_verify）和导出共用同一套顺序检索：OpenAlex → Crossref →
+# arXiv → 网页搜索，命中即停；全都没通过时保留置信度最高的那一条。
+from ...refs_search import (  # noqa: F401,E402
+    CFG_MAILTO, CFG_OPENALEX, CFG_WEB_KEY, CFG_WEB_PROVIDER, CFG_WEB_URL,
+    DEFAULT_ORDER, PASS_SCORE, PROBE_QUERY, WEB_DEFAULT_URLS,
+    _arxiv_lookup, _arxiv_search, _cfg_value, _crossref_doi, _crossref_search,
+    _http_json, _openalex_search, _pick_best, _polite_mailto,
+    _reference_result, _source_ready, down_sources, probe_scholar,
+    reset_sources, verify_reference as _verify_reference,
+)
 
 
 # =====================================================================
@@ -1017,7 +464,8 @@ def _execute_tool(name: str, args: dict, *, paper: dict, sections: dict,
         result = _verify_reference(
             rid, title=title, authors=authors, year=year, doi=doi,
             arxiv=arxiv, query=args.get("query") or raw,
-            cfg=state.get("scholar") or None)
+            cfg=state.get("scholar") or None,
+            engine=args.get("engine") or "auto")
         # 证据表：同一条被核验多次时，verified/likely 优先
         prev = state["references"].get(rid)
         if not prev or _status_rank(result.get("status")) >= _status_rank(
@@ -1047,166 +495,6 @@ def _execute_tool(name: str, args: dict, *, paper: dict, sections: dict,
 def _status_rank(status: Any) -> int:
     return {"unverified": 0, "not_found": 1, "likely": 2, "verified": 3}.get(
         str(status or ""), 0)
-
-
-_RE_DOI = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.I)
-_RE_ARXIV = re.compile(r"(?i)arxiv\s*:?\s*(\d{4}\.\d{4,5})(?:v\d+)?")
-_RE_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
-
-# Semantic Scholar 免费额度大约 1 req/s，全局排队，别把自己的请求刷成 429
-_S2_MIN_INTERVAL = 1.0
-_S2_LOCK = threading.Lock()
-_S2_NEXT = [0.0]
-# arXiv 官方建议请求间隔 ≥ 3s，这里取一个折中值（只在 Crossref 没匹配上时才用它）
-_ARXIV_MIN_INTERVAL = 1.2
-_ARXIV_LOCK = threading.Lock()
-_ARXIV_NEXT = [0.0]
-
-
-def _rate_gate(lock: threading.Lock, next_slot: list, interval: float) -> None:
-    """全局限速：保证两次请求之间至少间隔 `interval` 秒。"""
-    with lock:
-        now = time.monotonic()
-        wait_for = next_slot[0] - now
-        next_slot[0] = max(now, next_slot[0]) + interval
-    if wait_for > 0:
-        time.sleep(min(wait_for, interval))
-
-
-def _s2_gate() -> None:
-    """Semantic Scholar 全局限速（其他库不需要）。"""
-    _rate_gate(_S2_LOCK, _S2_NEXT, _S2_MIN_INTERVAL)
-
-
-def _arxiv_gate() -> None:
-    _rate_gate(_ARXIV_LOCK, _ARXIV_NEXT, _ARXIV_MIN_INTERVAL)
-
-
-def _find_doi(text: str) -> str:
-    m = _RE_DOI.search(str(text or ""))
-    return m.group(0).rstrip(".,;") if m else ""
-
-
-def _find_arxiv(text: str) -> str:
-    m = _RE_ARXIV.search(str(text or ""))
-    return m.group(1) if m else ""
-
-
-def _find_year(text: str) -> int | None:
-    years = [int(y) for y in _RE_YEAR.findall(str(text or ""))]
-    return years[-1] if years else None
-
-
-def _guess_authors(raw: str) -> str:
-    """从条目原文里猜作者串：编号后的第一句（到句点/年份前）。"""
-    text = re.sub(r"^\s*(?:\[\d{1,3}\]|\(\d{1,3}\)|\d{1,3}[.)])\s*", "", str(raw or ""))
-    m = re.match(r"(.{2,160}?)(?:\.\s|\s\((?:19|20)\d{2}|,\s(?:19|20)\d{2})", text)
-    return _norm_text(m.group(1), 200) if m else ""
-
-
-_RE_NUMBERING = re.compile(r"^\s*(?:\[\d{1,3}\]|\(\d{1,3}\)|\d{1,3}[.)])\s*")
-# 期刊 / 会议 / 预印本等“出处”开头的片段，不是标题
-_VENUE_PREFIX = re.compile(
-    r"(?i)^(?:in\s+|proceedings|proc\.|corr\b|arxiv\b|journal|transactions|advances\s+in\b|conference|nips\b|neurips\b|icml\b|iclr\b|acl\b|emnlp\b|naacl\b|cvpr\b|iccv\b|eccv\b|aaai\b|ijcai\b|ieee\b|acm\b|springer\b|mit\s+press\b|pmlr\b|adv\.\s+neural)")
-# 出处 / 编者 / 页码 / 出版社这种片段，绝不能当标题
-_VENUE_HINT = re.compile(
-    r"(?i)\b(?:editors?|eds\.|pages?|pp\.|vol\.|volume|proceedings|press|publisher|"
-    r"inc\.|ltd\b|corr\b|arxiv\b|advances\s+in\s+neural)\b")
-_AUTHOR_PARTICLES = {"and", "&", "et", "al", "de", "van", "von", "der", "den",
-                     "del", "la", "le", "da", "di", "bin", "ibn", "y", "e"}
-# 标题后面紧跟的出处（`… attention? In Advances in Neural Information …`）
-_RE_INLINE_VENUE = re.compile(
-    r"(?i)\s+in\s+(?:advances|proceedings|proc\.|international|conference|"
-    r"the\s+\d|nips|neurips|icml|iclr|aaai|cvpr|iccv|eccv|acl|emnlp|naacl|ieee|acm|"
-    r"journal|corr|arxiv|transactions|mit\s+press|pmlr)\b")
-
-
-def _strip_inline_venue(part: str) -> str:
-    """把附在标题后面的 ` In <会议/期刊>` 切掉（标题本身不变）。"""
-    text = str(part or "")
-    m = _RE_INLINE_VENUE.search(text)
-    if m and len(text[:m.start()].split()) >= 2:
-        return text[:m.start()].strip(" .,;:")
-    return text
-
-
-def _is_venue_part(part: str) -> bool:
-    """这一段是不是「出处 / 编者 / 页码」而不是标题。"""
-    text = str(part or "")
-    return bool(_VENUE_PREFIX.match(text) or _VENUE_HINT.search(text))
-
-
-def _all_words_capitalized(part: str) -> bool:
-    """所有实词都大写开头（允许 and / van / et al 这类姓名虚词）。"""
-    tokens = [t for t in re.findall(r"[^\s,]+(?=\s|$)", part) if t.strip(".,;:()[]")]
-    if not tokens or len(tokens) > 14:
-        return False
-    for token in tokens:
-        word = token.strip(".,;:()[]")
-        if word.lower() in _AUTHOR_PARTICLES:
-            continue
-        if not word[:1].isupper():
-            return False
-    return True
-
-
-def _looks_like_authors(part: str, rest: list[str] | None = None) -> bool:
-    """这一段是不是“作者串”。
-
-    除了「多逗号 + and」/「多个首字母缩写」这些硬信号，还处理
-    `Sepp Hochreiter and Jürgen Schmidhuber` 这种**只有两个作者、没有缩写**的写法：
-    全大写开头 + 后面存在像标题的段（≥ 2 词且不是出处）才算作者 ——
-    单独一个 Title Case 标题（如 `Attention Is All You Need`）后面跟的是 `In NIPS`，
-    不会被误删。
-    """
-    text = str(part or "").strip()
-    if not text:
-        return False
-    if text.count(",") >= 2 and re.search(r"(?i)\band\b|，", text):
-        return True
-    if len(re.findall(r"\b(?:[A-Z]\.\s*){1,3}", text)) >= 2:
-        return True
-    if text.count(",") >= 3 and len(text.split()) >= 8:
-        return True
-    if _all_words_capitalized(text):
-        # 标题里可能带冒号（`Xception: Deep learning …`），所以看**后面所有段**
-        return any(len(p.split()) >= 2 and not _is_venue_part(p)
-                   for p in (rest or []))
-    return False
-
-
-def _guess_title(raw: str) -> str:
-    """从条目原文里猜标题（全量核验的检索词就靠它）。
-
-    参考文献条目基本都是 `作者. 标题. 出处, 年份`。旧实现在“年份前取最长片段”，
-    而作者串/编者串往往比标题长得多，结果全量核验时把**作者当标题**去检索，
-    真实存在的文献也会被判成 not_found。现在：
-
-    1. 剔掉开头的编号、arXiv 号，在年份处截断；
-    2. 去掉 `N. D.` 这类首字母缩写里的点，避免被后面的切分拆碎；
-    3. 按 `.` / `:` 切段，把开头的「作者串」整段丢掉；
-    4. 剩下的取**第一个**不是出处（In … / editors / pages / Press）的段 —— 
-       因为标题几乎总是紧跟在作者后面，比“取最长”可靠得多。
-    """
-    text = _RE_NUMBERING.sub("", str(raw or ""))
-    text = re.sub(r"(?i)arxiv\s*:?\s*\d{4}\.\d{4,5}(?:v\d+)?", " ", text)
-    m = re.search(r"((?:19|20)\d{2})", text)
-    before = text[:m.start()] if m else text
-    before = re.sub(r"\b([A-Z])\.\s*", r"\1 ", before)      # N. D. → N D
-    # 只按句点切：“Xception: Deep learning …” 这种带冒号的标题不能被切开
-    parts = [p.strip(" .;,") for p in re.split(r"[.。]", before) if p.strip(" .;,")]
-    parts = [p for p in (_strip_inline_venue(p) for p in parts) if p]
-    # 作者段只有一个：只剥一层，再剥就会把标题（`A, B, and C` 句式）也剥掉
-    if len(parts) > 1 and _looks_like_authors(parts[0], parts[1:]):
-        if any(not _is_venue_part(p) for p in parts[1:]):
-            parts = parts[1:]
-    for part in parts:
-        if not _is_venue_part(part) and len(part.split()) >= 2:
-            return _norm_text(part, 400)
-    for part in parts:
-        if not _is_venue_part(part):
-            return _norm_text(part, 400)
-    return _norm_text(before, 400)
 
 
 # =====================================================================
@@ -1251,7 +539,7 @@ def _reference_stats(sections: dict, state: dict | None) -> dict:
         "unverified": counts["unverified"],
         "match_rate": round(matched / checked, 4) if checked else 0.0,
         # 本轮因限流/缺 API key 没能用上的学术库（结果可能偏保守）
-        "sources_unavailable": sorted(_DOWN_SOURCES),
+        "sources_unavailable": down_sources(),
         # 这次有多少条是直接复用上次核验结果（没有联网重查）
         "reused": int((state or {}).get("ref_reused") or 0),
     }
@@ -1276,17 +564,21 @@ def _attention_lines(sections: dict, state: dict | None, limit: int = 12) -> lis
 # =====================================================================
 #  核验结果缓存（一次联网核验 → 落库 → 后续导出直接复用）
 # =====================================================================
-_REF_LOCKS: dict[str, threading.Lock] = {}
-_REF_LOCKS_GUARD = threading.Lock()
+_REF_LOCK_TIMEOUT = 300.0   # 等另一进程核验完（NOTE_OUT_REF_LOCK_TIMEOUT）
+_REF_LOCK_TTL = 900.0       # 锁自动过期（NOTE_OUT_REF_LOCK_TTL），要覆盖整轮核验
 
 
-def _ref_lock(key: str) -> threading.Lock:
-    """同一篇论文的核验在进程内串行：并发导出时只让一个请求联网，其余等它写缓存。"""
-    with _REF_LOCKS_GUARD:
-        lock = _REF_LOCKS.get(key)
-        if lock is None:
-            lock = _REF_LOCKS[key] = threading.Lock()
-        return lock
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(_env_value(name) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _ref_lock(key: str) -> locks.CrossProcessLock:
+    """同一篇论文的核验串行：有 Redis 时**跨进程**只联网一次，否则只在本进程内。"""
+    return locks.named_lock(key, timeout=_float_env("NOTE_OUT_REF_LOCK_TIMEOUT", _REF_LOCK_TIMEOUT),
+                            ttl=_float_env("NOTE_OUT_REF_LOCK_TTL", _REF_LOCK_TTL))
 
 
 def _ref_cache_enabled() -> bool:
@@ -1307,7 +599,7 @@ def _scholar_sig(cfg: dict | None) -> str:
     """学术库配置指纹：换了 Key（或第一次配 Key）后，旧缓存失效、重新核验。"""
     return ",".join(
         f"{name}={1 if _cfg_value(name, cfg) else 0}"
-        for name in (CFG_OPENALEX, CFG_S2, CFG_MAILTO, CFG_S2_BASE))
+        for name in (CFG_OPENALEX, CFG_MAILTO, CFG_WEB_PROVIDER, CFG_WEB_KEY))
 
 
 def reference_fingerprint(sections: dict, cfg: dict | None = None) -> str:
@@ -1322,84 +614,39 @@ def reference_fingerprint(sections: dict, cfg: dict | None = None) -> str:
 def load_reference_cache(store, sections: dict, doc_id: str = "", *,
                          cfg: dict | None = None,
                          refresh: bool = False) -> dict[int, dict]:
-    """读上次的核验结果，返回 `{reference_id: 证据}`（可直接喂给全量核验）。
+    """读**统一核验结果**（与阅读页共用一份），返回 `{reference_id: 证据}`。
 
-    复用规则（保守）：
-
-    * `verified` / `likely`：**一直复用** —— 文献是否真实存在不随时间变化；
-    * `not_found`：`NOTE_OUT_REF_CACHE_DAYS`（默认 7 天）内复用，过期后重查；
-    * `unverified`（限流 / 网络不可用）：**不复用**，下次导出再试一次。
-
+    复用规则与阅读页完全一致（`ref_verify._reusable`）：`verified` / `likely`
+    永久复用；`not_found` 7 天内复用；`unverified` 不复用。
     `refresh=True`、`NOTE_OUT_REF_CACHE=0`、没有 store / doc_id 时返回空。
     """
     if refresh or not doc_id or not store or not _ref_cache_enabled():
         return {}
-    getter = getattr(store, "get_refcheck", None)
-    if not callable(getter):
-        return {}
     try:
-        cached = getter(doc_id)
+        from ... import ref_verify          # 延迟导入：避开包初始化时的循环
+        return ref_verify.load_evidence(
+            store, doc_id, ref_verify.entries_from_sections(sections),
+            reuse_failed_all=False)
     except Exception:                        # 缓存读失败不能影响导出
+        log.debug("读取参考文献核验结果失败", exc_info=True)
         return {}
-    if not isinstance(cached, dict):
-        return {}
-    if cached.get("fingerprint") != reference_fingerprint(sections, cfg):
-        return {}
-    try:
-        at = float(cached.get("at") or 0)
-    except (TypeError, ValueError):
-        at = 0.0
-    neg_ok = bool(at) and (time.time() - at) <= _ref_cache_neg_ttl()
-    out: dict[int, dict] = {}
-    for key, ev in (cached.get("references") or {}).items():
-        if not isinstance(ev, dict):
-            continue
-        try:
-            rid = int(key)
-        except (TypeError, ValueError):
-            continue
-        status = str(ev.get("status") or "").strip().lower()
-        if status in REF_CACHE_KEEP or (status == "not_found" and neg_ok):
-            out[rid] = ev
-    log.info("复用参考文献核验缓存 %s：%d 条（跳过联网重查）", doc_id, len(out))
-    return out
 
 
 def save_reference_cache(store, sections: dict, doc_id: str, evidence: dict | None,
                          *, cfg: dict | None = None) -> bool:
-    """把本轮核验证据落库（只存 `verified` / `likely` / `not_found` / `unverified`）。
+    """把本轮核验证据合并进**统一结果**（`refverify`），阅读页立即可见。
 
-    返回是否写入成功；缓存写失败只是下次还要再查一遍，不影响本次导出。
+    返回是否写入成功；写失败只是下次还要再查一遍，不影响本次导出。
     """
     if not doc_id or not store or not evidence or not _ref_cache_enabled():
         return False
-    setter = getattr(store, "set_refcheck", None)
-    if not callable(setter):
-        return False
-    refs: dict[str, dict] = {}
-    for rid, ev in evidence.items():
-        if not isinstance(ev, dict):
-            continue
-        status = str(ev.get("status") or "").strip().lower()
-        if status in _STRONG_STATUS:
-            refs[str(rid)] = ev
-    if not refs:
-        return False
-    payload = {
-        "version": REF_CACHE_VERSION,
-        "doc_id": doc_id,
-        "fingerprint": reference_fingerprint(sections, cfg),
-        "at": time.time(),
-        "at_iso": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "count": len(refs),
-        "references": refs,
-    }
     try:
-        setter(doc_id, payload)
+        from ... import ref_verify
+        return ref_verify.save_evidence(
+            store, doc_id, ref_verify.entries_from_sections(sections), evidence)
     except Exception:                        # 缓存写失败：下次重新核验即可
+        log.warning("参考文献核验结果写入失败：%s", doc_id, exc_info=True)
         return False
-    log.info("参考文献核验结果已缓存 %s：%d 条", doc_id, len(refs))
-    return True
 
 
 def _verify_with_cache(sections: dict, state: dict, *, store=None, doc_id: str = "",
@@ -1421,7 +668,7 @@ def _verify_all_references(sections: dict, state: dict, *,
     """把**整张参考文献列表**逐条送去核验（不让模型决定查哪几条）。
 
     每条先按 DOI / arXiv 精确查，查不到再用「标题 + 作者 + 年份」去
-    Crossref / OpenAlex / arXiv / Semantic Scholar 分级检索 —— 都是
+    OpenAlex / Crossref / arXiv / 网页搜索 分级检索 —— 都是
     `_verify_reference` 里现成的逻辑，这里只负责「全部跑一遍 + 并发 + 去重 + 超时兜底」。
     结果写进 `state["references"]`（与 Agent 后续 `verify_reference` 共用一张
     证据表，状态取「更确定」的那个），并返回统计字典。
@@ -1431,7 +678,7 @@ def _verify_all_references(sections: dict, state: dict, *,
     有结论的条目**不再联网重查**，只查缺的那些 —— 这是「第二次导出快很多」的关键。
     """
     entries = _refs_of(sections)[:MAX_AUTO_VERIFY]
-    _DOWN_SOURCES.clear()                     # 每轮导出重新试一次，上一轮的熔断不带过来
+    reset_sources()                           # 每轮导出重新试一次，上一轮的熔断不带过来
     # 同一篇文献被列了两遍时只查一次（按去标点后的文本去重）
     todo: list[tuple[int, str]] = []
     seen: dict[str, int] = {}
@@ -1584,7 +831,7 @@ def run_note_out_agent(llm: LlmClient, *, paper: dict, sections: dict,
     `NOTE_OUT_VERIFY_ALL`（缺省为开），测试/离线环境可以直接传 `False`。
 
     `scholar`：当前账号在「设置 → 学术检索」里配的学术库 Key（键名
-    `OPENALEX_API_KEY` / `SEMANTIC_SCHOLAR_API_KEY` / `SCHOLARLY_MAILTO`），
+    `OPENALEX_API_KEY` / `SCHOLARLY_MAILTO` / `WEB_SEARCH_PROVIDER`），
     不传就用环境变量 / `.env`。
 
     `store` / `doc_id`：参考文献核验结果的**缓存位置**（`store.get_refcheck` /
@@ -1623,9 +870,7 @@ def run_note_out_agent(llm: LlmClient, *, paper: dict, sections: dict,
     # 导出是**阻塞模式**，只关心工具对 state 的副作用，事件不往外发。
     for _event in run_tool_loop(
             complete=blocking_completion(llm), system=system, messages=msgs,
-            skill=SKILL, execute_tool=execute_tool,
-            max_rounds=MAX_TOOL_ROUNDS, max_calls=MAX_TOOL_CALLS,
-            temperature=0.3):
+            skill=SKILL, execute_tool=execute_tool):
         pass
 
     # 模型在工具循环里可能把某条 not_found 复核成 verified：把更新后的证据再存一次

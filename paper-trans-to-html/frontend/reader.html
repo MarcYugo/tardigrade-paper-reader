@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>阅读论文</title>
+  <link rel="icon" href="logo/tardigrade3.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/shared.css">
   <link rel="stylesheet" href="css/feedback.css">
   <link rel="stylesheet" href="css/reader-layout.css">
@@ -101,6 +102,10 @@
             <button class="btn primary" id="aiSend" type="button">发送</button>
           </div>
         </div>
+        <!-- 左右分栏拖拽条：拖动改变「对话 : 整理」的宽度比例（0.66 ~ 1.2，双击复原） -->
+        <div class="ai-split" id="aiSplit" role="separator" aria-orientation="vertical"
+             tabindex="0" aria-label="拖动调整左右宽度（双击复原）"
+             title="拖动调整左右宽度（双击复原）"></div>
         <div class="ai-sum" id="aiSum"></div>
       </div>
     </div>

@@ -279,17 +279,32 @@ html.dark .ai-mark { filter: drop-shadow(0 0 5px rgba(150, 180, 255, .4)); }
    更窄时由 JS 加 .ai-stacked 彻底改成上下结构，此时两块**等宽**（都占满整行）。
    两块高度都锁定为 --ai-panel-h：内容多了在框内滚动，不跟着内容长高。
 
-   左右结构时宽度**恒为 2 : 3**（对话 : 整理）：
-   flex-basis 也按 2 : 3 写（240 / 360），grow 同样 2 / 3、shrink 按 basis 比例收缩，
-   所以每一档可用宽度下比例都不变 —— 不要给它们加 max-width，否则会打断比例。
-   换行阈值 = flex-basis 之和（240 + 360 + 8 间距 ≈ 608px）。
+   左右结构时宽度比例由 --ai-ratio 决定（对话宽 / 整理宽）：
+   flex-basis 与 flex-grow 都按同一个比例写 ——
+     对话 basis = --ai-sum-basis × ratio，整理 basis = --ai-sum-basis，grow 也是 ratio : 1，
+   两者 basis 之比 = grow 之比 = ratio，所以任何可用宽度下最终宽度都严格是 ratio : 1。
+   默认 0.6667（= 原来的 2 : 3），拖动中间的分隔条可在 0.66 ~ 1.2 之间调（见 .ai-split）。
+   不要给它们加 max-width，否则会打断比例。
+   换行阈值 = basis 之和（280×(1+ratio) + 分隔条 13px）：默认约 480px、ratio 1.2 时约 630px。
+   280 是特意取得比较小 —— 阈值太高的话，比例调大一点点就会挤到换行，
+   1.2 那一档在常见窗口宽度下根本拖不到（JS 也会按当前宽度算一个能用的上限，见 r2-ai.js）。
    卡片宽度取窗口宽度的 95%，内容区约 1000px，
-   刚好越过阈值，所以正常情况下就是左右两栏；窗口很小、内容区不足 608px
+   远大于阈值，所以正常情况下就是左右两栏；窗口很小、内容区不足该阈值
    时才由 JS 加 .ai-stacked 换成上下堆叠。 */
-.ai-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.ai-body {
+  display: flex; flex-wrap: wrap; align-items: flex-start;
+  /* 左右两栏之间的空当全部由 .ai-split 自己撑出来，不再用 column-gap，
+     这样分隔条才是“紧贴两栏、可拖动”的一条窄带 */
+  column-gap: 0; row-gap: 8px;
+  --ai-ratio: .6667;        /* 左 : 右 = 对话 : 整理（0.66 ~ 1.2，拖动分隔条调整） */
+  --ai-sum-basis: 280px;    /* 右侧整理的基准宽度；左侧按 ratio 取基准宽 */
+}
 .ai-body:not([hidden]) { min-height: 0; overflow-y: auto; }
-.ai-chat { flex: 2 1 240px; min-width: 200px; height: var(--ai-panel-h); }
-.ai-sum { flex: 3 1 360px; min-width: 260px; height: var(--ai-panel-h); }
+.ai-chat {
+  flex: var(--ai-ratio) 1 calc(var(--ai-sum-basis) * var(--ai-ratio));
+  min-width: 200px; height: var(--ai-panel-h);
+}
+.ai-sum { flex: 1 1 var(--ai-sum-basis); min-width: 260px; height: var(--ai-panel-h); }
 .ai-body.ai-stacked { flex-direction: column; align-items: stretch; }
 /* 堆叠时两块各占一半，**总高仍然等于 --ai-panel-h** —— 顶部拖拽条改的就是这一个
    变量，两种布局下拖出来的手感一致（以前写死 clamp(150px,26vh,260px)，拖了没反应） */
@@ -298,6 +313,33 @@ html.dark .ai-mark { filter: drop-shadow(0 0 5px rgba(150, 180, 255, .4)); }
   flex: none; width: 100%; max-width: none; min-width: 0;
   height: max(120px, calc((var(--ai-panel-h) - 8px) / 2));
 }
+
+/* ---------- 左右分栏拖拽条（夹在对话与整理之间，拖动改宽度比例） ----------
+   和顶部 .ai-grip 同一套手感：静息是一条很淡的竖杠（不显示，悬停才亮），
+   拖动时变长变亮。align-self: stretch 让它吃满两栏的整高，命中区域够大。 */
+.ai-split {
+  flex: none; align-self: stretch; width: 13px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: col-resize; touch-action: none;
+}
+.ai-split::before {
+  content: ""; width: 3px; height: 44px; border-radius: 2px;
+  background: var(--line-strong); opacity: 0;
+  transition: opacity .15s, background .15s, width .15s, height .15s;
+}
+.ai-in:hover .ai-split::before,
+.ai-split:focus-visible::before { opacity: .9; }
+.ai-split:focus-visible { outline: none; }
+.ai-split:focus-visible::before { background: var(--accent); width: 4px; height: 64px; }
+body.ai-split-dragging .ai-split::before {
+  opacity: 1; background: var(--accent); width: 4px; height: 88px;
+}
+/* 拖动中：光标保持左右箭头，且别把文字拖成选中态 */
+body.ai-split-dragging,
+body.ai-split-dragging * { cursor: col-resize !important; user-select: none !important; }
+/* 上下堆叠（没左右可分）与收起态（只是个小胶囊）都藏起来 */
+.ai-body.ai-stacked .ai-split,
+.ai-end.ai-collapsed .ai-split { display: none; }
 
 /* 左：对话 */
 .ai-chat {

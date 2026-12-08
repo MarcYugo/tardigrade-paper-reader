@@ -343,6 +343,167 @@ window.R2Selection = function (env) {
     const near = nearestLineAt(cx / env.GZ(), cy / env.GZ());
     return near ? { item: near.item, si: fallbackSentence(near.item, near.y) } : null;
   }
+  /* ================= 框选（marquee）：在页面上拖出一个矩形，压到的句子全选 =================
+     交互：
+       · 在页面上按住左键拖出 > 4px 就开始画框；拖动中压到的行先淡染一层（实时预览）；
+       · 松手 → 这些行所属的句子按阅读顺序整段选中（同一块里取 min..max 句，
+         保证「选中集合 = 高亮绘制的区间 = 翻译的分组」三者一致），照旧弹工具条；
+       · 没拖动（< 4px）仍然走原来的单击选句；框里一句都没压到时，退回原来的
+         「两端按阅读顺序取区间」的拖选。
+     坐标口径（和上面正文选句同一套，踩过坑）：统一在 **CSS 长度**里比。
+       · 鼠标的 clientX/Y 是**视觉 px**（已乘 zoom）→ `÷ GZ()` 换成 CSS 长度；
+       · 元素 rect 是 **rect 口径** → `÷ unit().k` 换成 CSS 长度；
+       · 覆盖层是 position: fixed，写的 left/top 本来就是 CSS 长度，直接写。 */
+  const MARQ_MIN = 4;              // 拖动超过这么多像素才算框选，否则当点击
+  let marqBox = null;              // 覆盖层（懒建，挂在 body 上）
+  let marqStart = null;            // 按下点（CSS 长度）
+  let marqLast = null;             // 最近一次指针位置（CSS 长度，自动滚动时重算用）
+  let marqMoved = false;
+  let marqHitLines = [];           // 上一帧染过色的行盒（下一帧先擦掉）
+  let marqRaf = 0, marqAutoRaf = 0;
+
+  /* 视觉 px → CSS 长度（鼠标事件用） */
+  function marqPt(e) {
+    const z = typeof env.GZ === "function" ? (env.GZ() || 1) : 1;
+    return { x: e.clientX / z, y: e.clientY / z };
+  }
+  /* rect 单位 → CSS 长度（元素 rect 用） */
+  function marqK() {
+    const u = typeof env.unit === "function" ? env.unit() : null;
+    return u && u.k > 0 ? u.k : 1;
+  }
+
+  function marqEl() {
+    if (marqBox && marqBox.isConnected) return marqBox;
+    marqBox = document.createElement("div");
+    marqBox.className = "marquee-box";
+    marqBox.hidden = true;
+    document.body.appendChild(marqBox);
+    return marqBox;
+  }
+  /* 两个点（CSS 长度）→ 归一化的矩形 */
+  function marqRectOf(a, b) {
+    return {
+      left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
+      right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y),
+    };
+  }
+  function marqDraw(m) {
+    const el = marqEl();
+    el.hidden = false;
+    el.style.left = m.left + "px";
+    el.style.top = m.top + "px";
+    el.style.width = Math.max(1, m.right - m.left) + "px";
+    el.style.height = Math.max(1, m.bottom - m.top) + "px";
+  }
+  /* 同一个块里只留 min..max 的**连续**句区间：绘制（按区间合并）、计数、翻译分组
+     都按连续区间算，留空洞的话三者会对不上 */
+  function marqCollapse(refs) {
+    const byItem = new Map();
+    for (const r of refs) {
+      const g = byItem.get(r.item);
+      if (!g) byItem.set(r.item, { item: r.item, lo: r.si, hi: r.si });
+      else { if (r.si < g.lo) g.lo = r.si; if (r.si > g.hi) g.hi = r.si; }
+    }
+    const out = [];
+    for (const g of byItem.values())
+      for (let si = g.lo; si <= g.hi; si++) out.push({ item: g.item, si });
+    out.sort((a, b) => ordOf(a) - ordOf(b));     // 阅读顺序（页 → 块 → 句）
+    return out;
+  }
+  /* 与矩形相交的句子（已按块合并成连续区间）+ 命中的行盒（给实时预览上色）。
+     先用「页 → 块」的包围盒粗筛：一页十几个块、几十页的论文也只量到落到框里的那几个。 */
+  function marqScan(m) {
+    const refs = [], lines = [];
+    /* 先把框换算到 rect 口径（量完元素 rect 直接比，不逐个 ÷k）：
+       与 CSS 长度的关系是 rect = css × k（见 r2-view.js 的 unit()） */
+    const K = marqK();
+    const mr = { left: m.left * K, top: m.top * K, right: m.right * K, bottom: m.bottom * K };
+    for (const pg of env.pages) {
+      if (!pg || !pg.el) continue;
+      const pr = pg.el.getBoundingClientRect();
+      if (pr.bottom < mr.top || pr.top > mr.bottom || pr.right < mr.left || pr.left > mr.right) continue;
+      for (const it of pg.items) {
+        if (it.kind !== "blk" || it.noSelect || !it.el || !it.sents || !it.sents.length) continue;
+        const br = it.el.getBoundingClientRect();
+        if (br.bottom < mr.top || br.top > mr.bottom || br.right < mr.left || br.left > mr.right) continue;
+        for (let si = 0; si < it.sents.length; si++) {
+          const rg = env.sentRange(it, si);
+          const l0 = env.lineOfChar(it, rg.a);
+          const l1 = env.lineOfChar(it, Math.max(rg.a, rg.b - 1));
+          let hit = false;
+          for (let li = l0; li <= l1; li++) {
+            const ld = it.linesData && it.linesData[li];
+            const el = ld && ld.el;
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (!r.width || !r.height) continue;      // 空行盒不参与
+            if (r.bottom < mr.top || r.top > mr.bottom || r.right < mr.left || r.left > mr.right) continue;
+            hit = true;
+            if (lines.indexOf(el) < 0) lines.push(el);
+          }
+          if (hit) refs.push({ item: it, si });
+        }
+      }
+    }
+    return { refs: marqCollapse(refs), lines };
+  }
+  /* 每帧只做一次：画框 + 重算命中 + 更新行预览 */
+  function marqUpdate() {
+    marqRaf = 0;
+    if (!marqStart || !marqLast) return;
+    const m = marqRectOf(marqStart, marqLast);
+    marqDraw(m);
+    /* 实时预览用「行盒加类」上色：不能走 setSelection —— 那条路要 rebuildItem
+       重建整块 DOM，拖动时每帧重建会卡死 */
+    const scan = marqScan(m);
+    for (const el of marqHitLines) el.classList.remove("marquee-hit");
+    marqHitLines = scan.lines;
+    for (const el of marqHitLines) el.classList.add("marquee-hit");
+    /* 兜底：`body.marquee-on` 已经禁了原生选区，个别情况下浏览器仍会长出来
+       （和框选的染色叠在一起很难看），这里顺手清掉 */
+    const s = window.getSelection();
+    if (s && s.removeAllRanges && !s.isCollapsed) s.removeAllRanges();
+  }
+  function marqSchedule() { if (!marqRaf) marqRaf = requestAnimationFrame(marqUpdate); }
+
+  /* 拖到视口上下边缘时自动滚动：一页有 1000px 高，不滚就只能框住眼前这一段 */
+  function marqAutoScroll() {
+    marqAutoRaf = 0;
+    if (!marqStart || !marqLast) return;
+    const z = typeof env.GZ === "function" ? (env.GZ() || 1) : 1;
+    const vh = window.innerHeight / z;        // 视口高，换算到 CSS 长度再跟 marqLast 比
+    const edge = 48, step = 20;
+    let dy = 0;
+    if (marqLast.y < edge) dy = -step * (1 - marqLast.y / edge);
+    else if (marqLast.y > vh - edge) dy = step * (1 - (vh - marqLast.y) / edge);
+    if (dy) {
+      const before = window.scrollY;
+      window.scrollBy(0, dy);
+      if (window.scrollY !== before) marqUpdate();      // 画面动了 → 立刻重画重算
+    }
+    marqAutoRaf = requestAnimationFrame(marqAutoScroll);
+  }
+
+  function marqCancel() {
+    if (marqRaf) { cancelAnimationFrame(marqRaf); marqRaf = 0; }
+    if (marqAutoRaf) { cancelAnimationFrame(marqAutoRaf); marqAutoRaf = 0; }
+    for (const el of marqHitLines) el.classList.remove("marquee-hit");
+    marqHitLines = [];
+    if (marqBox) marqBox.hidden = true;
+    marqStart = null; marqLast = null; marqMoved = false;
+    document.body.classList.remove("marquee-on");
+    const s = window.getSelection(); if (s && s.removeAllRanges && !s.isCollapsed) s.removeAllRanges();
+  }
+  /* 收尾：返回最终的框（没真正拖起来则返回 null）；px/py 是视觉 px */
+  function marqTake(px, py) {
+    const z = typeof env.GZ === "function" ? (env.GZ() || 1) : 1;
+    const had = marqStart && marqMoved;
+    const m = had ? marqRectOf(marqStart, { x: px / z, y: py / z }) : null;
+    marqCancel();
+    return m;
+  }
+
   let dragging = false, formulaSelecting = false, dragFrom = null, dragAppliedAt = 0;
   env.pagesEl.addEventListener("mousedown", e => {
     if (e.button !== 0) return;
@@ -350,37 +511,68 @@ window.R2Selection = function (env) {
       formulaSelecting = true;
       dragging = false;
       dragFrom = null;
+      marqCancel();
       return;
     }
     formulaSelecting = false;
     dragging = true;
     // 拖拽起点：mouseup 时按几何位置自己算范围（不信任原生选区，见下）
     dragFrom = e.target.closest(".img, .pagenum") ? null : { x: e.clientX, y: e.clientY };
+    /* 框选的起点。笔记/译文卡（`.exp` 里的那些）区域**不框选** —— 卡里要能正常
+       选文字、拖滚动条，所以那里只保留原来的行为。 */
+    const inCard = !!e.target.closest(".exp");
+    marqStart = inCard ? null : marqPt(e);
+    marqLast = marqStart;
+    marqMoved = false;
+  });
+  /* 拖动中：超过阈值就开始画框（不动的话保持原生 caret，单击仍能精确落到句子上） */
+  document.addEventListener("mousemove", e => {
+    if (!dragging || !marqStart) return;
+    marqLast = marqPt(e);
+    if (!marqMoved) {
+      if (Math.abs(marqLast.x - marqStart.x) + Math.abs(marqLast.y - marqStart.y) < MARQ_MIN) return;
+      marqMoved = true;
+      document.body.classList.add("marquee-on");
+      marqAutoRaf = requestAnimationFrame(marqAutoScroll);
+    }
+    marqSchedule();
   });
   document.addEventListener("mouseup", e => {
     if (formulaSelecting) {
       formulaSelecting = false;
+      marqCancel();
       return;
     }
     if (!dragging) return;
     dragging = false;
     const from = dragFrom; dragFrom = null;
     const moved = !!from && Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) > 3;
+    /* 框选优先：框里压到的句子就是最终的选区 */
+    const marq = marqTake(e.clientX, e.clientY);
+    let refs = marq ? marqScan(marq).refs : null;
     // ⚠️ 不能只信原生选区：拖拽途中一旦指针扫过「没有文字的空白」（行间空隙、公式空位、
     // 相邻块的空白框），浏览器会把原生选区的锚点重置到那一块 —— 起点所在的块就丢了
     // （复现：从 p1b45 拖到 p1b47，最后只选中 p1b47）。所以拖动过就按两端的**坐标**
     // 各取一句，再取阅读顺序里两者之间的整句区间。
-    let refs = null;
-    if (moved && !(e.target && e.target.closest && e.target.closest(".img, .pagenum"))) {
-      const a = refAtPoint(from.x, from.y, false);
-      const b = refAtPoint(e.clientX, e.clientY, true);
-      if (a && b) refs = refsBetween(a, b);
+    if (!refs || !refs.length) {
+      refs = null;
+      if (moved && !(e.target && e.target.closest && e.target.closest(".img, .pagenum"))) {
+        const a = refAtPoint(from.x, from.y, false);
+        const b = refAtPoint(e.clientX, e.clientY, true);
+        if (a && b) refs = refsBetween(a, b);
+      }
+      if (!refs) refs = refsFromNativeSelection();   // 没拖动 / 取不到端点 → 退回原生选区
     }
-    if (!refs) refs = refsFromNativeSelection();   // 没拖动 / 取不到端点 → 退回原生选区
-    if (!refs) return;                             // 没拖出句子范围 → 交给 click 当单句选中
-    setSelection(refs);                            // 首尾 → 吸附到整句
+    if (!refs || !refs.length) return;               // 没拖出句子范围 → 交给 click 当单句选中
+    setSelection(refs);                              // 首尾 → 吸附到整句
     dragAppliedAt = Date.now();
     const s = window.getSelection(); if (s && s.removeAllRanges) s.removeAllRanges();
+  });
+  /* 兜底：鼠标在窗口外松开（收不到 mouseup）或切走窗口时，别把框和预览留在页面上 */
+  window.addEventListener("blur", () => {
+    if (!dragging && !marqStart) return;
+    dragging = false; dragFrom = null;
+    marqCancel();
   });
 
   env.pagesEl.addEventListener("click", e => {

@@ -7,11 +7,14 @@
 当前可用的文字版式后端有三个：
 
   * **本地解析方案**（`backend/backend_pymupdf.py` + `local_parse_pipeline/`，`backend` =
-    `pymupdf` / `auto`）：PyMuPDF 文字层 + texify
+    `pymupdf`）：PyMuPDF 文字层 + texify
     公式识别 + OXR 版面分析（D-FINE）/ SLANet 表格识别 + 插图提取；页面下发逐行几何与页面级公式框，
     前端按 `doc.parser === "pymupdf"` 走逐行绝对定位渲染
     （`frontend/js/reader2.js::buildTextItem`）。依赖/模型缺失时直接报错
     （`backend/backend_pymupdf.LocalParseUnavailable`）。
+  * `backend` = `auto`：**自动挑选能连通的后端**，顺序为
+    本地解析方案 → Surya 2 → Unlimited-OCR（见 `options.resolve_auto`），
+    选定后按上面各自的链路解析（`doc.parser` 记实际使用的那一个）。
   * **Surya 2**（`backend/backend_surya.py` + 客户端 `surya_parser.py`，`backend` = `surya`）：
     文字 / 公式（`<math>`→LaTeX）/ 插图裁图 / 阅读顺序全部来自 Surya 的版面 block；
     前端按 `doc.parser === "surya"` 走独立的块级流式渲染
@@ -33,19 +36,18 @@
 旧 doc.json 里还可能见到 `"space"` / `"inline"`（早期 PyMuPDF 链路的历史取值，
 前端仍兼容读取）。
 
-配置契约：解析服务参数从 `config.json` 的 `parser` 段读取；解析后端选择可通过
-`/api/settings/parser` 按账号保存到 `users.prefs.parser.backend`，未单独设置时沿用
-配置文件默认值。网页「⚙ 设置 → 存储 / OCR」面板使用 `surya_*` / `unlimited_ocr_*` 配置；
+配置契约：解析服务参数从环境变量 / `.env` 读取（见仓库根 `.env.example` 与
+`options._ENV_KEYS`）；解析后端选择可通过 `/api/settings/parser` 按账号保存到
+`users.prefs.parser.backend`，未单独设置时沿用环境变量默认值。网页「⚙ 设置 → 存储 / OCR」面板使用 `surya_*` / `unlimited_ocr_*` 配置；
 `options.status()` 返回 `surya_*` / `unlimited_ocr_*`。`surya_ready` 与
 `unlimited_ocr_ready` 都是**真探测**
 （`GET /health` / `GET /models`；`surya_ready` 还要求本机 surya-ocr 客户端依赖就绪，
 细分字段 `surya_service_ready` / `surya_client_ready`）。
 
-Unlimited-OCR 多两个**配置文件中才有的**键（不上设置面板）：
-`parser.unlimited_ocr_route`（`auto`/`local`/`online`）与在线解析凭据
-`parser.unlimited_ocr_online_api_key` / `unlimited_ocr_online_secret_key`
-（也接受环境变量 `UNLIMITED_OCR_ROUTE` / `UNLIMITED_OCR_ONLINE_API_KEY` /
-`UNLIMITED_OCR_ONLINE_SECRET_KEY`）。`status()` 额外返回 `unlimited_ocr_route` /
+Unlimited-OCR 多两个**只在环境变量 / `.env` 中配置的**项（不上设置面板）：
+`UNLIMITED_OCR_ROUTE`（`auto`/`local`/`online`）与在线解析凭据
+`UNLIMITED_OCR_ONLINE_API_KEY` / `UNLIMITED_OCR_ONLINE_SECRET_KEY`。
+`status()` 额外返回 `unlimited_ocr_route` /
 `unlimited_ocr_online_ready` / `unlimited_ocr_online_message`。
 
 # ---------------------------------------------------------------------
@@ -82,7 +84,7 @@ from .images import (_FIG_GAP, _FIG_MIN_H, _FIG_MIN_PARTS, _FIG_MIN_W, _FIG_PAD,
                      _extract_raster, _extract_vector_figures, _image_rect,
                      _invisible_text_rects, _merge_rects, _overlap_area,
                      _render_region_png, _suppress_ghost_text)
-from .options import (CONFIG_FILE, DEFAULT_IMAGE_LABELS, DEFAULT_OPTIONS,
+from .options import (DEFAULT_IMAGE_LABELS, DEFAULT_OPTIONS,
                       PARSER_MODES, _ENV_KEYS, _to_bool, load_options, status)
 from .backend.backend_pymupdf import (_blank_math_and_prune, _local_page,
                                       _parse_with_pymupdf, _pdf_outline,

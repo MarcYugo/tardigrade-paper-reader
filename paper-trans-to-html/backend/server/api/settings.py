@@ -10,7 +10,7 @@ from ... import auth as auth_mod, pdf_parser
 from ...agents.llm import LlmUnavailable, probe_llm
 from ...translate import resolve_lang
 from .. import runtime
-from ..config import CONFIG_FILE, PARSER_BACKENDS
+from ..config import PARSER_BACKENDS
 from ..deps import require_user
 from ..factories import translator_for
 from ..parser_config import options_for
@@ -25,9 +25,10 @@ def scholar_agent_config(conf: dict) -> dict:
     conf = conf or {}
     return {
         "OPENALEX_API_KEY": str(conf.get("openalex_key") or "").strip(),
-        "SEMANTIC_SCHOLAR_API_KEY": str(conf.get("semantic_scholar_key") or "").strip(),
-        "SEMANTIC_SCHOLAR_BASE_URL": str(conf.get("s2_base_url") or "").strip(),
         "SCHOLARLY_MAILTO": str(conf.get("mailto") or "").strip(),
+        "WEB_SEARCH_PROVIDER": str(conf.get("web_search_provider") or "").strip(),
+        "WEB_SEARCH_API_KEY": str(conf.get("web_search_key") or "").strip(),
+        "WEB_SEARCH_URL": str(conf.get("web_search_url") or "").strip(),
     }
 
 
@@ -58,7 +59,7 @@ def api_save_llm(request: Request, payload: dict = Body(...)):
     model = (payload.get("model") or "").strip()
     raw_key = payload.get("api_key")
     api_key = raw_key.strip() if isinstance(raw_key, str) else None
-    # 传空串 = 用户明确要求清除本账号的 Key（允许，清除后会回落到环境变量/config.json/免费兜底）
+    # 传空串 = 用户明确要求清除本账号的 Key（允许，清除后会回落到环境变量/.env/免费兜底）
     explicit_clear = raw_key == ""
 
     # 目标语言先在写配置之前校验，免得“Key 写进去了、语言却报错”
@@ -162,7 +163,7 @@ async def api_test_llm(request: Request, payload: dict = Body(...)):
 
 @router.get("/api/settings/scholar")
 def api_get_scholar(request: Request):
-    """返回**当前账号**的学术库（OpenAlex / Semantic Scholar）配置。
+    """返回**当前账号**的学术库（OpenAlex / 网页搜索）配置。
 
     与 LLM 配置一样按账号隔离：Key 只回打码串，并标明每项生效来源
     （本账号配置 / 环境变量 / `.env`）。
@@ -175,8 +176,8 @@ def api_get_scholar(request: Request):
 def api_save_scholar(request: Request, payload: dict = Body(default=None)):
     """保存**当前账号**的学术库配置（用于笔记导出时的参考文献核验）。
 
-    - 三个字段（`openalex_key` / `semantic_scholar_key` / `mailto`）都可选：
-      不传 = 不改，传空串 = 清空；
+    - 字段（`openalex_key` / `mailto` / `web_search_provider` / `web_search_key` /
+      `web_search_url`）都可选：不传 = 不改，传空串 = 清空（网页搜索留空 = 自动 DuckDuckGo）；
     - `{"reset": true}` = 删掉本账号设置，回落到环境变量 / `.env`。
     """
     user = require_user(request)
@@ -197,9 +198,11 @@ def api_save_scholar(request: Request, payload: dict = Body(default=None)):
 
     try:
         runtime.settings.save_scholar(name, openalex_key=_field("openalex_key"),
-                              semantic_scholar_key=_field("semantic_scholar_key"),
-                              s2_base_url=_field("s2_base_url", 200),
-                              mailto=_field("mailto", 200), user=name)
+                              mailto=_field("mailto", 200),
+                              web_search_provider=_field("web_search_provider", 40),
+                              web_search_key=_field("web_search_key", 300),
+                              web_search_url=_field("web_search_url", 300),
+                              user=name)
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return runtime.settings.scholar_describe(name)
@@ -211,7 +214,8 @@ def api_test_scholar(request: Request, payload: dict = Body(default=None)):
     user = require_user(request)
     conf = runtime.settings.scholar_merged(user["username"])
     payload = payload or {}
-    for field in ("openalex_key", "semantic_scholar_key", "s2_base_url", "mailto"):
+    for field in ("openalex_key", "mailto",
+                  "web_search_provider", "web_search_key", "web_search_url"):
         raw = payload.get(field)
         if isinstance(raw, str) and raw.strip():
             conf[field] = raw.strip()
@@ -260,15 +264,14 @@ def api_save_sandbox(request: Request, payload: dict = Body(default=None)):
 def api_settings_parser_get(request: Request):
     """当前 PDF 解析(OCR)后端状态。"""
     user = require_user(request)
-    return pdf_parser.status(
-        CONFIG_FILE, account_options=options_for(user["username"]))
+    return pdf_parser.status(account_options=options_for(user["username"]))
 
 
 @router.post("/api/settings/parser")
 def api_settings_parser_set(request: Request, payload: dict = Body(...)):
     """切换 PDF 解析后端：auto / surya / unlimited_ocr / pymupdf。
 
-    保存到当前账号的 users.prefs.parser.backend；解析服务参数仍来自安装级配置。
+    保存到当前账号的 users.prefs.parser.backend；解析服务参数仍来自环境变量 / `.env`。
     若环境变量 PDF_PARSER_BACKEND 已设置，它会覆盖账号选择
     (status 里的 env_override 会告诉前端)。
     """
@@ -286,6 +289,5 @@ def api_settings_parser_set(request: Request, payload: dict = Body(...)):
         raise HTTPException(400, str(exc)) from exc
     log.info("账号 %s 的 PDF 解析(OCR)后端已切换为 %s",
              user["username"], backend)
-    parser_status = pdf_parser.status(
-        CONFIG_FILE, account_options=options_for(user["username"]))
+    parser_status = pdf_parser.status(account_options=options_for(user["username"]))
     return {"ok": True, "backend": backend, "parser": parser_status}

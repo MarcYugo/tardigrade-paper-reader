@@ -221,8 +221,10 @@ def mask_uri(uri: str) -> str:
 
 
 def preferred_backend() -> str:
-    """APP_STORAGE = auto | mongo | json（默认 auto）。"""
-    val = (os.environ.get("APP_STORAGE") or "").strip().lower()
+    """APP_STORAGE = auto | mongo | json（默认 auto；可写在 `.env`）。"""
+    from .envfile import env_value
+
+    val = (env_value("APP_STORAGE") or "").strip().lower()
     return val if val in ("auto", "mongo", "json") else "auto"
 
 

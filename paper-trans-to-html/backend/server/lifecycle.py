@@ -49,6 +49,11 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         stop_agent_comm()
+        try:
+            from ..agents.llm import close_async_clients
+            await close_async_clients()
+        except Exception as exc:          # 关连接池失败不影响进程退出
+            log.warning("关闭异步 LLM 连接池失败：%s", exc)
 
 
 def comm_status() -> dict:

@@ -14,7 +14,7 @@
   model            模型名
   target_lang      译文语言(target_lang，默认 zh-CN)，按账号存在 `users.prefs.target_lang`
 
-网页里首次登录填写的配置存在 `data/llm.json`，优先于环境变量与 config.json。
+网页里首次登录填写的配置存在 `data/llm.json`，优先于环境变量 / `.env`。
 
 **LLM 接入（HTTP、流式解析、tool_calls、测试连接）在 `agents/llm.py` 的 `LlmClient`**：
 本模块只保留翻译本身（提示词、批量、Google 兜底、译文语言的判定与缓存键），对话类
@@ -276,6 +276,10 @@ class Translator:
                  overrides: dict | None = None):
         """`config_file` 可以是配置文件路径，也可以直接是配置字典(便于叠加运行时设置)。"""
         self.llm = LlmClient(config_file, overrides)
+        # 异步客户端按需创建（对话/流式链路用），配置与同步版完全一致
+        self._config_file = config_file
+        self._overrides = overrides
+        self._allm = None
         self.provider = self.llm.provider
         self.key = self.llm.key
         self.base = self.llm.base
@@ -380,6 +384,24 @@ class Translator:
         self._require_llm("对话")
         return self.llm.chat_completion_stream(system, messages, tools=tools,
                                                temperature=temperature)
+
+    def _async_llm(self):
+        """惰性创建 `AsyncLlmClient`（同一个账号配置，共享异步连接池）。"""
+        if self._allm is None:
+            from .agents.llm import AsyncLlmClient
+            self._allm = AsyncLlmClient(self._config_file, self._overrides)
+        return self._allm
+
+    def chat_completion_stream_async(self, system: str, messages: list[dict], *,
+                                     tools: list[dict] | None = None,
+                                     temperature: float = 0.3):
+        """异步流式：给对话 Agent 用，不再占用工作线程。
+
+        校验（没配 Key / 非 OpenAI 兼容）仍在**调用时**抛出，接口层可以先回 503。
+        """
+        self._require_llm("对话")
+        return self._async_llm().chat_completion_stream(
+            system, messages, tools=tools, temperature=temperature)
 
     def validate_chat(self, messages: list[dict]) -> None:
         """在开启流式响应前校验当前账号是否可用对话模型。"""

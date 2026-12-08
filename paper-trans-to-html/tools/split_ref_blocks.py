@@ -35,7 +35,6 @@ from backend.pdf_refs.refs_surya import split_surya_reference_blocks  # noqa: E4
 from backend.storage import build as build_storage  # noqa: E402
 
 DATA_DIR = BASE_DIR / "data"
-CONFIG_FILE = BASE_DIR / "config.json"
 
 
 def _block_count(pages) -> int:
@@ -119,7 +118,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只看差异，不写库")
     args = ap.parse_args()
 
-    store = build_storage(DATA_DIR, CONFIG_FILE)[0]
+    store = build_storage(DATA_DIR)[0]
     backend = getattr(store, "backend_name", "?")
     print(f"存储后端：{backend}\n")
     if args.list:

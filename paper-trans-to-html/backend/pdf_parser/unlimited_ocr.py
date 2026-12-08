@@ -28,7 +28,7 @@ OpenAI 兼容接口，默认 http://127.0.0.1:9010/v1）；本模块是**客户�
 
   * `check_server` / `ocr_pdf` / `parse_layout_items` / `UnlimitedOcrUnavailable`；
   * `DEFAULT_URL` / `DEFAULT_MODEL` / `DEFAULT_TIMEOUT` / `PROBE_TIMEOUT`
-    （`pdf_parser/options.py` 从这里取默认值，`config.json` 的键与之一一对应）。
+    （`pdf_parser/options.py` 从这里取默认值，环境变量名与之一一对应）。
 """
 from __future__ import annotations
 
@@ -265,7 +265,7 @@ def ocr_pdf(pdf_path: str | Path, opts: dict | None = None, *,
 
     * `opts` 读 `unlimited_ocr_url` / `unlimited_ocr_model` /
       `unlimited_ocr_api_key` / `unlimited_ocr_timeout` / `dpi` / `image_dpi` /
-      `image_pad` / `min_image_size`（与 config.json 的 parser 段一一对应）。
+      `image_pad` / `min_image_size`（与 `PDF_PARSER_IMAGE_PAD` / `PDF_PARSER_MIN_IMAGE_SIZE` 一一对应）。
       `dpi` 是页面渲染分辨率（坐标是归一化的，dpi 只影响 OCR 清晰度与裁图底清）；
       `image_dpi` 是插图裁剪的独立分辨率（0/未设 = 跟 `dpi` 相同）；
     * 图片类（`image`/`chart`/…）按 bbox 裁剪落盘到 `images_dir`（None 则只报不存）；

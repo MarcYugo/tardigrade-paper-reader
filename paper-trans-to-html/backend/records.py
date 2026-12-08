@@ -3,6 +3,7 @@
 管理每篇论文的元数据/阅读进度/标注/笔记/译文缓存与插图。
 全部以 JSON 落盘在 data/ 目录，轻量且易于查看（**回退模式**的布局）：
   data/records.json            论文阅读记录列表(元数据，带 owner 归属账号)
+  data/reading.json            阅读进度(一篇论文 × 一个账号一条)
   data/docs/<id>/doc.json      版式文档数据
   data/docs/<id>/images/       抽取图片
   data/docs/<id>/annotations.json  标注(高亮+笔记)
@@ -15,18 +16,21 @@
 论文按 **owner（账号）隔离**：`list_by_owner()` 只返回该账号的论文；
 标注/笔记/译文/图片都挂在 doc_id 下，所以只要卡住“论文能不能看”就自然隔离了。
 
-记录里还有两个与多用户相关的字段：
+记录里还有一个与多用户相关的字段：
   `shared`    共享名单 `[{user, perm, by, at}]`（perm = `read` 只读 / `write` 可写）
-  `reading`   **非所有者**的阅读进度 `{用户名: {progress, last_page, status, last_read_at}}`
-             （所有者的进度仍在记录顶层的同名字段，保持老数据兼容）
-权限判定与进度读写用本模块的 `perm_of()` / `reading_of()` / `reading_patch()`，
-两个存储后端共用同一套规则。
+
+**阅读进度不再放在记录里**：`records` 顶层（所有者）与 `records.reading`
+（被共享者）是升级前的老结构，现在按「一篇论文 × 一个账号」单独存
+（MongoDB 是 `reading` 集合，JSON 回退是 `data/reading.json`），见
+`Store.get_reading()` / `MongoStore.get_reading()`。`reading_of()` 只用来读老结构，
+供首次读取时懒迁移。权限判定用本模块的 `perm_of()`，两个存储后端共用同一套规则。
 笔记里带 `by`（写它的账号）；共享论文里前端据此标识「谁写的」，规则见
 `anno_with_authors()` —— **没共享给别人时不下发 `by`**。
 """
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import uuid
@@ -44,8 +48,8 @@ def _uid(n: int = 8) -> str:
 
 SHARE_PERMS = ("read", "write")        # 共享权限：只读 / 可写
 
-# 阅读状态跟着**人**走：论文所有者存在记录顶层（兼容老数据），
-# 被共享的人存在 `reading.<用户名>` 里，互不覆盖。
+# 阅读状态跟着**人**走：一篇论文 × 一个账号一条（见 `Store.get_reading()` /
+# `MongoStore.get_reading()`）。
 # `last_pos` 是**精确的阅读位置**（`{pi, ratio}` = 第几页 + 页内比例，
 # `{pi:-1, fromBottom}` = 已经滚到文末 AI 面板），与 `last_page`（只记最远那一页）
 # 互补：老数据没有它时前端退回按页码定位。
@@ -85,33 +89,73 @@ def perm_of(rec: dict, username: str) -> str:
     return ""
 
 
-def reading_of(rec: dict, username: str) -> dict:
-    """某个账号在这篇论文上的阅读状态（没读过时各项为空，由调用方兜底）。"""
-    base = (rec or {}) if owner_of(rec) == username else \
-        ((rec or {}).get("reading") or {}).get(username) or {}
+def reading_key(doc_id: str, username: str) -> str:
+    """阅读进度文档的键（一篇论文 × 一个账号）。"""
+    return f"{doc_id}|{username}"
+
+
+def _fill_reading(row: dict | None) -> dict:
+    """把一条阅读进度补齐成固定字段（没读过的项为 None）。"""
+    base = row if isinstance(row, dict) else {}
     return {k: base.get(k) for k in READING_KEYS}
 
 
-def reading_patch(rec: dict, username: str, fields: dict) -> dict:
-    """更新某人的阅读状态，返回**要写回记录的字段**（owner 写顶层，其余写 reading）。"""
-    if owner_of(rec) == username:
-        return dict(fields)
-    reading = dict((rec or {}).get("reading") or {})
-    one = dict(reading.get(username) or {})
-    one.update(fields)
-    reading[username] = one
-    return {"reading": reading}
+def _has_reading(reading: dict | None) -> bool:
+    """这条进度有没有实际内容（全是 None 就等于没读过）。"""
+    return any(v is not None for v in (reading or {}).values())
 
 
-def drop_reading(rec: dict, username: str) -> dict:
-    """把某个人的阅读状态从记录里摘掉（共享被解除时用），返回要写回的字段。"""
-    if owner_of(rec) == username:
-        return {}                       # owner 的进度在顶层，不动
-    reading = dict((rec or {}).get("reading") or {})
-    if username not in reading:
-        return {}
-    reading.pop(username, None)
-    return {"reading": reading}
+def reading_of(rec: dict, username: str) -> dict:
+    """从**老结构**里读阅读状态（仅供懒迁移 / 回退，新数据请用 `store.get_reading`）。
+
+    升级前：所有者的进度在记录顶层；被共享者的在 `reading.<用户名>` 里。
+    """
+    base = (rec or {}) if owner_of(rec) == username else \
+        ((rec or {}).get("reading") or {}).get(username) or {}
+    return _fill_reading(base)
+
+
+_MATH_CMD_RE = re.compile(r"\\[A-Za-z]{2,}")
+
+
+def doc_needs_math(doc: dict) -> bool:
+    """全文有没有需要 KaTeX 排版的东西（与前端 `r2-math.js::docNeedsMath` 同口径）。
+
+    逐页加载时前端只看得到首页那几页，靠它才知道要不要提前把 KaTeX 拉起来。
+    宁可多判（多加载一次 KaTeX 只是慢一点），不能漏判（漏了后加载的页里公式
+    会先显示成 LaTeX 源码，要等一次整篇重绘才出图）。
+
+    结果由 `save_doc` 存进 `documents.needs_math`，逐页请求直接读，
+    不用把全篇文本每个请求重扫一遍。
+    """
+    for pg in doc.get("pages") or []:
+        if not isinstance(pg, dict):
+            continue
+        for box in pg.get("formula_boxes") or []:
+            if isinstance(box, dict) and str(box.get("latex") or "").strip():
+                return True
+        for t in pg.get("texts") or []:
+            if not isinstance(t, dict):
+                continue
+            if str(t.get("latex") or "").strip():
+                return True
+            if t.get("math"):
+                return True
+            html = t.get("html") or ""
+            if "<math" in html:
+                return True
+            if "<table" in html and _MATH_CMD_RE.search(html):
+                return True
+            text = t.get("text") or ""
+            if "\\(" in text or "$$" in text or "$" in text:
+                return True
+    return False
+
+
+def doc_page_sizes(doc: dict) -> list[dict]:
+    """所有页的 `{w, h}`（很轻，给前端占位页算宽高用）。"""
+    return [{"w": p.get("w"), "h": p.get("h")}
+            for p in doc.get("pages") or [] if isinstance(p, dict)]
 
 
 def note_author(rec: dict, note: dict) -> str:
@@ -155,7 +199,10 @@ class Store:
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True)
         self.records_file = self.root / "records.json"
+        # 阅读进度单独一份：高频写，不想和记录列表抢同一个文件
+        self.reading_file = self.root / "reading.json"
         self._lock = threading.Lock()
+        self._reading_lock = threading.RLock()
         # {doc_id: (mtime_ns, doc)} —— 按文件 mtime 自动失效（见 save_doc/read_doc）
         self._doc_cache: dict[str, tuple] = {}
         if not self.records_file.exists():
@@ -181,7 +228,11 @@ class Store:
         return self.doc_dir(doc_id) / "seltrans.json"
 
     def refcheck_file(self, doc_id: str) -> Path:
-        """参考文献核验缓存：一次联网核验、之后导出直接复用（见 agents/skills/note_out.py）。"""
+        """**已废弃**：老版本导出侧的核验缓存（见 `agents/skills/note_out.py`）。
+
+        现在阅读页与导出共用 `refverify` 一份结果；这个文件只在首次读到时作为
+        迁移来源（`ref_verify.load_records`），不再写入。
+        """
         return self.root / "refcheck" / f"{doc_id}.json"
 
     def refverify_file(self, doc_id: str) -> Path:
@@ -202,9 +253,21 @@ class Store:
                 json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def ensure_record(self, meta: dict) -> None:
+        """新建记录；**已存在则不覆盖**（与 `MongoStore.ensure_record` 一致）。
+
+        原来是删掉重加：同一个 doc_id 重新上传/重解析时，进度、共享名单、标注
+        计数、后加的新字段全被清空。解析结果的变化由 `converter` 显式
+        `update_record` 去写，不该靠“整体覆盖”来同步。
+        """
         rows = self._read_records()
-        rows = [r for r in rows if r.get("id") != meta["id"]]
-        rows.append(meta)
+        for r in rows:
+            if r.get("id") == meta["id"]:
+                # 升级到“按账号隔离”之前的历史论文没有 owner：只补空值
+                if not owner_of(r) and (meta.get("owner") or "").strip():
+                    r["owner"] = meta["owner"]
+                    self._write_records(rows)
+                return
+        rows.append(dict(meta))
         self._write_records(rows)
 
     def list_records(self) -> list[dict]:
@@ -223,7 +286,8 @@ class Store:
     def list_for_user(self, username: str) -> list[dict]:
         """某个账号**能看到的**论文：自己上传的 + 别人共享给他的。"""
         rows = [r for r in self._read_records() if perm_of(r, username)]
-        rows.sort(key=lambda r: (reading_of(r, username).get("last_read_at")
+        readings = self.readings_for_user(username)
+        rows.sort(key=lambda r: ((readings.get(r.get("id")) or {}).get("last_read_at")
                                  or r.get("created_at") or ""), reverse=True)
         return rows
 
@@ -261,10 +325,137 @@ class Store:
                 return r
         return None
 
+    # ---------------- 阅读进度（reading.json） ----------------
+    # 与记录分开存：进度是「一篇 × 一人」的高频写数据，放回 records 会跟元数据
+    # 抢同一个文档（并发覆盖、列表还得把别人的进度一起读出来）。
+    # 接口与 `MongoStore` 保持一致，上层不用为两个后端分叉。
+    def _read_readings_unlocked(self) -> dict:
+        try:
+            data = json.loads(self.reading_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_readings_unlocked(self, data: dict) -> None:
+        self.reading_file.parent.mkdir(parents=True, exist_ok=True)
+        self.reading_file.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def readings_for_user(self, username: str) -> dict[str, dict]:
+        """某个账号在所有论文上的阅读进度 `{doc_id: reading}`（列表排序用）。"""
+        out: dict[str, dict] = {}
+        with self._reading_lock:
+            data = self._read_readings_unlocked()
+        for doc_id, per in data.items():
+            if isinstance(per, dict) and isinstance(per.get(username), dict):
+                out[doc_id] = _fill_reading(per[username])
+        # 老结构兜底：records 顶层（所有者）/ reading.<用户名>（被共享者）
+        for rec in self._read_records():
+            doc_id = rec.get("id")
+            if not doc_id or doc_id in out:
+                continue
+            legacy = reading_of(rec, username)
+            if _has_reading(legacy):
+                out[doc_id] = legacy
+                self.set_reading(doc_id, username,
+                                 {k: v for k, v in legacy.items() if v is not None})
+        return out
+
+    def get_reading(self, doc_id: str, username: str) -> dict:
+        """某人在某篇上的阅读进度（没有就返回全 None；老数据顺手迁进 reading.json）。"""
+        with self._reading_lock:
+            per = (self._read_readings_unlocked().get(doc_id) or {})
+        row = per.get(username) if isinstance(per, dict) else None
+        if isinstance(row, dict):
+            return _fill_reading(row)
+        rec = self.get_record(doc_id)
+        legacy = reading_of(rec, username) if rec else _fill_reading(None)
+        if _has_reading(legacy):
+            self.set_reading(doc_id, username,
+                             {k: v for k, v in legacy.items() if v is not None})
+        return legacy
+
+    def set_reading(self, doc_id: str, username: str, fields: dict) -> dict:
+        """只写**本次上报的字段**（并发上报 progress 与 last_pos 不会互相覆盖）。"""
+        patch = {k: v for k, v in (fields or {}).items() if k in READING_KEYS}
+        with self._reading_lock:
+            data = self._read_readings_unlocked()
+            per = data.get(doc_id)
+            if not isinstance(per, dict):
+                per = data[doc_id] = {}
+            one = per.get(username)
+            one = dict(one) if isinstance(one, dict) else {}
+            one.update(patch)
+            per[username] = one
+            self._write_readings_unlocked(data)
+        return _fill_reading(one)
+
+    def delete_reading(self, doc_id: str, username: str) -> None:
+        with self._reading_lock:
+            data = self._read_readings_unlocked()
+            per = data.get(doc_id)
+            if not isinstance(per, dict):
+                return
+            per.pop(username, None)
+            if per:
+                data[doc_id] = per
+            else:
+                data.pop(doc_id, None)
+            self._write_readings_unlocked(data)
+
+    def delete_readings_for_doc(self, doc_id: str) -> None:
+        with self._reading_lock:
+            data = self._read_readings_unlocked()
+            if data.pop(doc_id, None) is not None:
+                self._write_readings_unlocked(data)
+
+    def purge_user_links(self, username: str) -> int:
+        """账号被删除后清掉它在**别人论文**上的残留：共享名单 + 阅读进度。
+
+        删账号只删“自己名下”的论文；别人论文的 `shared` 名单与 `reading.<他>`
+        不会跟着消失，同名新账号注册后会继承这些权限/进度。返回涉及的论文数。
+        """
+        name = (username or "").strip()
+        if not name:
+            return 0
+        n = 0
+        rows = self._read_records()
+        for r in rows:
+            shared = r.get("shared")
+            if isinstance(shared, list):
+                kept = [s for s in shared if (s or {}).get("user") != name]
+                if len(kept) != len(shared):
+                    r["shared"] = kept
+                    n += 1
+            legacy = r.get("reading")
+            if isinstance(legacy, dict) and name in legacy:
+                legacy.pop(name, None)
+                n += 1
+        if n:
+            self._write_records(rows)
+        with self._reading_lock:
+            data = self._read_readings_unlocked()
+            changed = False
+            for doc_id, per in list(data.items()):
+                if isinstance(per, dict) and per.pop(name, None) is not None:
+                    changed = True
+                    if not per:
+                        data.pop(doc_id, None)
+            if changed:
+                self._write_readings_unlocked(data)
+        return n
+
+    def doc_slice_meta(self, doc_id: str) -> dict:
+        """逐页加载要用的轻量元信息（JSON 版按需现算，不额外落盘）。"""
+        doc = self.read_doc(doc_id)
+        return {"page_sizes": doc_page_sizes(doc),
+                "needs_math": doc_needs_math(doc)}
+
     def delete(self, doc_id: str) -> None:
         rows = [r for r in self._read_records() if r.get("id") != doc_id]
         self._write_records(rows)
         self._doc_cache.pop(doc_id, None)
+        self.delete_readings_for_doc(doc_id)
         if self.doc_dir(doc_id).exists():
             shutil.rmtree(self.doc_dir(doc_id), ignore_errors=True)
         self.delete_refcheck(doc_id)
@@ -347,11 +538,11 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # ---------------- 参考文献核验缓存 ----------------
-    # Agent 导出会把整张参考文献列表联网核验一遍（很慢）。核验结果按
-    # 「doc_id + 参考文献指纹」存一份，下次导出直接复用，不再重复打外部接口。
+    # ---------------- 参考文献核验缓存（旧版，只读迁移） ----------------
+    # 老版本导出会把整张参考文献列表联网核验一遍，结果按「doc_id + 指纹」存在这里。
+    # 现在阅读页与导出共用 `refverify` 一份结果，这里只用于迁移旧数据。
     def get_refcheck(self, doc_id: str) -> dict | None:
-        """读该论文上次的参考文献核验结果；没有/损坏时返回 None。"""
+        """读旧版导出缓存（迁移用）；没有/损坏时返回 None。"""
         data = self._read_json(self.refcheck_file(doc_id), None)
         return data if isinstance(data, dict) else None
 
@@ -391,10 +582,17 @@ class Store:
     def get_translations(self, doc_id: str) -> dict:
         return self._read_json(self.trans_file(doc_id), {})
 
-    def set_translations(self, doc_id: str, items: dict[str, str]) -> None:
+    def set_translations(self, doc_id: str, items: dict[str, str],
+                         lang: str | None = None) -> int:
+        """写译文缓存（JSON 版仍是一篇一个文件）。
+
+        `lang` 只为与 `MongoStore.set_translations` 保持签名一致（Mongo 版要把译文
+        落到具体页里，需要知道语言）；JSON 版的键本身已含语言信息，这里用不到。
+        """
         cache = self.get_translations(doc_id)
         cache.update(items)
         self._write_json(self.trans_file(doc_id), cache)
+        return len(items)
 
     # ---------------- 所选句译文卡片（跨刷新/重新登录保留） ----------------
     def get_seltrans(self, doc_id: str) -> list[dict]:

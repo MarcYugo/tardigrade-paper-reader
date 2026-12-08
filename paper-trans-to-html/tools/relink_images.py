@@ -26,7 +26,6 @@ from backend import pdf_parser                     # noqa: E402
 from backend.storage import build as build_storage  # noqa: E402
 
 DATA_DIR = BASE_DIR / "data"
-CONFIG_FILE = BASE_DIR / "config.json"
 
 
 def _doc_images(doc: dict) -> list[str]:
@@ -71,7 +70,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只解析对比，不写入存储")
     args = ap.parse_args()
 
-    store = build_storage(DATA_DIR, CONFIG_FILE)[0]
+    store = build_storage(DATA_DIR)[0]
     backend = getattr(store, "backend_name", "?")
 
     if args.list:

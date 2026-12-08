@@ -79,8 +79,9 @@ def api_transfer_papers(request: Request):
     who = transfer_owner(request)
     owner = who["username"]
     rows = []
+    readings = runtime.store.readings_for_user(owner)
     for rec in runtime.store.list_for_user(owner):
-        view = doc_view(rec, owner)
+        view = doc_view(rec, owner, readings.get(rec.get("id")))
         rows.append({k: view.get(k) for k in (
             "id", "title", "source", "num_pages", "parser", "status",
             "progress", "last_page", "last_read_at", "created_at",

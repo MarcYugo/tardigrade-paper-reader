@@ -7,9 +7,8 @@
 * 在线：本模块 → 百度智能云**异步**接口（提交任务 → 轮询 → 下载结果 JSON）。
 * `pdf_parser/backend/backend_unlimited_ocr.py` 在**本地服务没有配置 / 未就绪**时自动切到在线链路
   （`UNLIMITED_OCR_ROUTE` = `auto`(默认) / `local` / `online` 可强制）。
-  **网页设置面板不新增项**：在线凭据写在 `config.json` 的 `parser` 段
-  （`unlimited_ocr_online_api_key` / `unlimited_ocr_online_secret_key`），
-  也可用环境变量 `UNLIMITED_OCR_ONLINE_API_KEY` / `UNLIMITED_OCR_ONLINE_SECRET_KEY` 覆盖。
+  **网页设置面板不新增项**：在线凭据写在环境变量 / `.env` 中
+  （`UNLIMITED_OCR_ONLINE_API_KEY` / `UNLIMITED_OCR_ONLINE_SECRET_KEY`）。
   凭据不齐全时在线链路直接判为不可用（不会静默失败）。
 
 本模块的输出**刻意与本地客户端一致**（`pages[].items[]`，`bbox` 为 0–1000 归一化坐标），
@@ -51,7 +50,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import time
 import urllib.error
 import urllib.parse
@@ -71,9 +69,8 @@ TASK_URL = ("https://aip.baidubce.com/rest/2.0/brain/online/v2/"
             "unlimited-ocr-parser/task")
 QUERY_URL = TASK_URL + "/query"
 
-# 凭据来自 `config.json` 的 `parser` 段（见 `pdf_parser/options.py::DEFAULT_OPTIONS`）：
-#   unlimited_ocr_online_api_key / unlimited_ocr_online_secret_key
-# 也可用环境变量覆盖（UNLIMITED_OCR_ONLINE_API_KEY / _SECRET_KEY）。
+# 凭据来自环境变量 / `.env`（见 `pdf_parser/options.py::_ENV_KEYS`）：
+#   UNLIMITED_OCR_ONLINE_API_KEY / UNLIMITED_OCR_ONLINE_SECRET_KEY
 # 下面两个常量只在“直接调本模块、什么都没传”时的最终兑底，一律留空。
 DEFAULT_API_KEY = ""
 DEFAULT_SECRET_KEY = ""
@@ -85,7 +82,7 @@ RESULT_TIMEOUT = 120.0
 TOKEN_TIMEOUT = 30.0
 # 轮询间隔（官方建议提交后 5–10 秒轮询一次；提交/查询 QPS 都是 2）
 POLL_INTERVAL = 5.0
-# 整份文档的等待上限（秒）：可用 config.json 的 unlimited_ocr_timeout 覆盖
+# 整份文档的等待上限（秒）：可用 UNLIMITED_OCR_TIMEOUT 覆盖
 DEFAULT_TIMEOUT = 900.0
 # 服务端限制：file_data 方式 PDF ≤ 50MB（更大的只能走 file_url，这里不支持）
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -113,13 +110,15 @@ def normalize_url(url: str | None = None) -> str:
 #  凭据 / 可用性
 # =====================================================================
 def _credentials(options: dict | None = None) -> tuple[str, str]:
-    """在线凭据：显式 options（= `config.json` 的 parser 段）> 环境变量 > 模块默认（空）。"""
+    """在线凭据：显式 options（= `load_options()` 结果）> 环境变量 / `.env` > 模块默认（空）。"""
+    from ..envfile import env_value
+
     options = options or {}
     api = str(options.get("unlimited_ocr_online_api_key")
-              or os.environ.get("UNLIMITED_OCR_ONLINE_API_KEY")
+              or env_value("UNLIMITED_OCR_ONLINE_API_KEY")
               or DEFAULT_API_KEY).strip()
     secret = str(options.get("unlimited_ocr_online_secret_key")
-                 or os.environ.get("UNLIMITED_OCR_ONLINE_SECRET_KEY")
+                 or env_value("UNLIMITED_OCR_ONLINE_SECRET_KEY")
                  or DEFAULT_SECRET_KEY).strip()
     return api, secret
 
@@ -127,17 +126,15 @@ def _credentials(options: dict | None = None) -> tuple[str, str]:
 def available(options: dict | None = None) -> tuple[bool, str]:
     """在线链路是否**配置齐全**（不联网）。返回 `(可用, 说明)`。
 
-    `options` 传 `pdf_parser.options.load_options()` 的结果（含 `config.json` 的
-    `parser` 段）；不传时只看环境变量 / 模块默认 —— 所以 `status()` 必须把 opts 传进来。
+    `options` 传 `pdf_parser.options.load_options()` 的结果（含环境变量 / `.env` 里的在线凭据）；
+    不传时只看环境变量 / `.env` / 模块默认 —— 所以 `status()` 必须把 opts 传进来。
     这里只判断凭据是否存在，真正的登录 / 额度错误会在解析时以
     `UnlimitedOcrOnlineUnavailable` 抛出。
     """
     api, secret = _credentials(options)
     if not api or not secret:
-        return False, ("未配置在线解析凭据：请在 config.json 的 parser 段填 "
-                       "unlimited_ocr_online_api_key / unlimited_ocr_online_secret_key"
-                       "（或用环境变量 UNLIMITED_OCR_ONLINE_API_KEY / "
-                       "UNLIMITED_OCR_ONLINE_SECRET_KEY）")
+        return False, ("未配置在线解析凭据：请在 .env 中填 "
+                       "UNLIMITED_OCR_ONLINE_API_KEY / UNLIMITED_OCR_ONLINE_SECRET_KEY")
     return True, "在线解析可用（百度智能云「文档解析（Unlimited-OCR）」，按页计费）"
 
 
@@ -648,7 +645,7 @@ def ocr_pdf(pdf_path: str | Path, opts: dict | None = None, *,
     * `opts` 读 `unlimited_ocr_timeout`（整体等待上限）/ `dpi` / `image_dpi` /
       `image_pad` / `min_image_size`（插图裁剪），以及在线凭据
       `unlimited_ocr_online_api_key` / `unlimited_ocr_online_secret_key`
-      （来自 `config.json` 的 parser 段，可用环境变量覆盖）；
+      （来自环境变量 / `.env`）；
     * `result` 可直接传入**已下载的结果 JSON**（离线自检 / 重放，不联网）；
     * `submit` / `query` / `fetch` 可注入桩（测试用），签名分别同
       `submit_task(pdf_path, **kw)` / `query_task(task_id, **kw)` /

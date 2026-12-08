@@ -30,7 +30,7 @@
     标题级别、equation 块里的 LaTeX（Surya 2 的 `<math>` 里装的是 **LaTeX 源码**，
     不是 MathML）；
   * `DEFAULT_URL` / `DEFAULT_BACKEND` / `DEFAULT_IMAGE_LABELS` / `PROBE_TIMEOUT`
-    （`pdf_parser/options.py` 从这里取默认值，`config.json` 的键与之一一对应）。
+    （`pdf_parser/options.py` 从这里取默认值，环境变量名与之一一对应）。
 """
 from __future__ import annotations
 
@@ -230,7 +230,7 @@ def ocr_pdf(pdf_path: str | Path, opts: dict | None = None, *,
          "dpi", "url", "backend", "stats": {...}}
 
     * `opts` 读 `surya_url` / `surya_backend` / `dpi` / `image_dpi` / `image_labels` /
-      `image_pad` / `min_image_size`（与 config.json 的 parser 段一一对应）。
+      `image_pad` / `min_image_size`（与 `PDF_PARSER_IMAGE_PAD` / `PDF_PARSER_MIN_IMAGE_SIZE` 一一对应）。
       `dpi` 是**页面渲染 / 整页 OCR** 的分辨率（版面坐标都在它上面）；
       `image_dpi` 是**插图裁剪**的独立分辨率（0/未设 = 跟 `dpi` 相同）——
       调高它只让插图更清晰（对该页按高分辨率重渲一次再裁），不影响 OCR 速度；

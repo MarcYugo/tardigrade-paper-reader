@@ -18,7 +18,7 @@ router = APIRouter()
 def api_get_progress(request: Request, doc_id: str):
     rec, perm = doc_access(request, doc_id)
     user = require_user(request)
-    out = records.reading_of(rec, user["username"])
+    out = runtime.store.get_reading(doc_id, user["username"])
     out["progress"] = float(out.get("progress") or 0)
     out["status"] = out.get("status") or "unread"
     out["last_page"] = int(out.get("last_page") or 0)
@@ -57,8 +57,8 @@ def api_set_progress(request: Request, doc_id: str, payload: dict = Body(...)):
         if clean:
             fields["last_pos"] = clean
     fields["last_read_at"] = datetime.datetime.now().isoformat(timespec="seconds")
-    updated = runtime.store.update_record(doc_id, **records.reading_patch(rec, user["username"], fields))
-    return records.reading_of(updated or rec, user["username"])
+    # 只写本次上报的字段：同一篇论文下，不同用户/不同字段互不覆盖
+    return runtime.store.set_reading(doc_id, user["username"], fields)
 
 
 @router.get("/api/doc/{doc_id}/anno")

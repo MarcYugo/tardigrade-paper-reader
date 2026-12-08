@@ -100,13 +100,28 @@
   }
 
   /* ---------- 第二步：LLM 配置 ---------- */
-  function syncProvider() {
+  /* prefill=true 表示用户刚换了服务商：地址 / 模型直接换成该服务商的预置值；
+     回填已保存配置时不传参，只补空不覆盖。 */
+  function syncProvider(prefill) {
     const p = $("provider").value;
     const need = p !== "google";
     document.querySelectorAll("#llmForm [data-llm=need]").forEach(f => { f.hidden = !need; });
     const [base, model] = LLM_PRESET[p] || ["", ""];
-    if (base && !$("base_url").value) $("base_url").value = base;
-    if (model && !$("model").value) $("model").value = model;
+    if (prefill) {
+      $("base_url").value = base;
+      $("model").value = model;
+    } else {
+      if (base && !$("base_url").value) $("base_url").value = base;
+      if (model && !$("model").value) $("model").value = model;
+    }
+    $("base_url").placeholder = base || "https://your-endpoint/v1";
+    $("model").placeholder = model || "模型名，如 qwen2.5:7b";
+    const hint = $("modelHint");
+    if (hint) {
+      hint.textContent = model
+        ? `如 ${model}，也可填该服务商的其他模型名`
+        : "如 deepseek-chat / gpt-4o-mini / qwen2.5:7b";
+    }
     providerDrop.render();   // 同步自绘下拉的按钮与浮层
   }
 
@@ -228,8 +243,20 @@
   /* 服务类型下拉：复用 common.js 里的公共组件，与登录后「设置 → LLM 服务」同一套外观 */
   const providerDrop = createProviderDropdown({
     select: $("provider"), btn: $("providerBtn"), menu: $("providerMenu"),
-    onChange: () => syncProvider(),   // 重绘按钮，并按需隐藏 / 预填服务地址与模型
+    onChange: () => syncProvider(true),   // 用户换服务商：重绘按钮 + 把地址/模型换成预置值
+    // 收起卡片的副标题跟着实际地址 / 模型走（不再写死默认模型名）
+    subText: (prov) => {
+      const meta = llmProviderMeta(prov);
+      if (prov === "google") return meta.sub;
+      const host = ($("base_url").value || "").trim()
+        .replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+      const model = $("model").value.trim();
+      return [host || "未填写地址", model].filter(Boolean).join(" · ");
+    },
   });
+  // 地址 / 模型改动时同步刷新“服务类型”卡片的副标题
+  ["base_url", "model"].forEach(id =>
+    $(id).addEventListener("input", () => providerDrop.render()));
   document.addEventListener("click", e => {
     if (!$("providerDrop").contains(e.target)) providerDrop.toggle(false);
   });

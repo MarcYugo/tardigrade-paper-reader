@@ -13,7 +13,6 @@ import backend.server.config as config
 # 用一个临时数据目录跑应用装配，绝不碰仓库里的 data/（app 导入时会 runtime.load()）
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="app-routes-test-"))
 config.DATA_DIR = _TMP
-config.CONFIG_FILE = _TMP / "config.json"
 
 from starlette.testclient import TestClient  # noqa: E402
 
@@ -47,6 +46,8 @@ EXPECTED_API_ROUTES = {
     ("/api/doc/{doc_id}/progress", ("GET",)),
     ("/api/doc/{doc_id}/progress", ("POST",)),
     ("/api/doc/{doc_id}/refs", ("GET",)),
+    ("/api/doc/{doc_id}/refs/verify", ("POST",)),
+    ("/api/doc/{doc_id}/refs/verify/status", ("GET",)),
     ("/api/doc/{doc_id}/reparse", ("POST",)),
     ("/api/doc/{doc_id}/seltrans", ("DELETE",)),
     ("/api/doc/{doc_id}/seltrans", ("GET",)),
@@ -91,10 +92,28 @@ def tearDownModule():
     shutil.rmtree(_TMP, ignore_errors=True)
 
 
+def _iter_routes(routes):
+    """把路由“拍平”。
+
+    FastAPI 0.16x 起 `include_router()` 不再把子路由直接拍进 `app.routes`，而是塞一个
+    懒展开的 `_IncludedRouter`；旧版是扁平的 `Route` 列表。两种结构都要能取到路径。
+    """
+    for route in routes:
+        included = getattr(route, "original_router", None)
+        if included is not None:            # 新版：展开被 include 的子路由
+            yield from _iter_routes(included.routes)
+            continue
+        nested = getattr(route, "routes", None)
+        if isinstance(nested, list) and nested:     # Mount 之类：往下钻
+            yield from _iter_routes(nested)
+            continue
+        yield route
+
+
 class AppRoutesTest(unittest.TestCase):
     def test_api_route_inventory(self):
         actual = {(route.path, tuple(sorted(route.methods)))
-                  for route in app.routes
+                  for route in _iter_routes(app.routes)
                   if getattr(route, "path", "").startswith("/api/")}
         self.assertEqual(EXPECTED_API_ROUTES, actual)
 

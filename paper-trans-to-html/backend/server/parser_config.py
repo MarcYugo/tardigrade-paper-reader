@@ -5,7 +5,7 @@ import datetime
 
 from .. import pdf_parser
 from . import runtime
-from .config import CONFIG_FILE, PARSER_BACKENDS
+from .config import PARSER_BACKENDS
 
 
 # 解析状态（`pdf_parser.status`）里含**真探测**：对 Surya / Unlimited-OCR 的服务
@@ -16,18 +16,18 @@ _STATUS_TTL = 15.0        # 秒：探测结果缓存时间（设置里点了“�
 
 
 def status_cached(username: str) -> dict:
-    key = (username, str(CONFIG_FILE))
+    key = (username,)
     now = datetime.datetime.now().timestamp()
     ent = _STATUS_CACHE
     if ent.get("key") == key and ent.get("value") is not None and now - ent.get("at", 0) < _STATUS_TTL:
         return ent["value"]
-    value = pdf_parser.status(CONFIG_FILE, account_options=options_for(username))
+    value = pdf_parser.status(account_options=options_for(username))
     _STATUS_CACHE.update({"key": key, "at": now, "value": value})
     return value
 
 
 def options_for(username: str) -> dict:
-    """返回账号专属的解析选项；未设置时沿用 config.json 中的安装级默认值。"""
+    """返回账号专属的解析选项；未设置时沿用环境变量 / `.env` 中的安装级默认值。"""
     parser = runtime.auth.get_prefs(username).get("parser")
     if not isinstance(parser, dict):
         return {}

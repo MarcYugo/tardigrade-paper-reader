@@ -30,7 +30,6 @@ from backend.pdf_parser import unlimited_ocr_online as uo        # noqa: E402
 from backend.storage import build as build_storage    # noqa: E402
 
 DATA_DIR = BASE_DIR / "data"
-CONFIG_FILE = BASE_DIR / "config.json"
 
 # 行距 / 字号 的合理区间（实测正文多为 1.15～1.35）
 _MIN_RATIO, _MAX_RATIO = 1.0, 2.2
@@ -117,7 +116,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只统计，不写库")
     args = ap.parse_args()
 
-    store = build_storage(DATA_DIR, CONFIG_FILE)[0]
+    store = build_storage(DATA_DIR)[0]
     backend_name = getattr(store, "backend_name", "?")
     if args.list:
         return _list_docs(store, backend_name)

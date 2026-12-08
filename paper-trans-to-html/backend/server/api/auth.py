@@ -25,7 +25,7 @@ log = logging.getLogger("uvicorn.error")
 def api_auth_status(request: Request):
     """前端进页面前先问这个：要不要先注册、要不要先配 LLM。
 
-    未登录时这里只能报**安装级默认**的翻译服务（环境变量/config.json），
+    未登录时这里只能报**安装级默认**的翻译服务（环境变量 / `.env`），
     每个账号自己的 LLM 配置在登录后由 /api/config、/api/settings/llm 给出。
     """
     user = current_user(request)
@@ -57,7 +57,7 @@ def api_auth_setup(request: Request, payload: dict = Body(...)):
         raise HTTPException(400, str(exc)) from exc
     migrate.adopt_legacy_data()        # 第一个账号接手历史（无 owner）的论文与旧版全局 LLM 配置
     # 首次登录(即创建第一个账号)一律引导配置 LLM：会带上当前生效值，
-    # 即使 config.json/环境变量里已经有 Key 也能在页面上改写或直接跳过
+    # 即使 .env/环境变量里已经有 Key 也能在页面上改写或直接跳过
     return login_user(request, user, payload, need_llm=True)
 
 
@@ -175,6 +175,8 @@ def api_auth_deactivate(request: Request, payload: dict = Body(...)):
     except auth_mod.AuthError as exc:
         raise HTTPException(400, str(exc)) from exc
     removed = runtime.store.purge_owner(closed["username"])
+    # 别人论文上的共享名单与阅读进度也要清掉，否则同名新账号会继承权限
+    runtime.store.purge_user_links(closed["username"])
     log.warning("账号 %s 已注销：同时清除 %d 篇论文及其数据", closed["username"], removed)
     resp = JSONResponse({
         "ok": True, "username": closed["username"], "removed_papers": removed,
@@ -215,6 +217,9 @@ def api_del_user(request: Request, username: str, purge: bool = True):
     except auth_mod.AuthError as exc:
         raise HTTPException(400, str(exc)) from exc
     removed = runtime.store.purge_owner(target["username"]) if (purge and target) else 0
+    if target:
+        # 即使不删论文，别人论文里的共享名单 / 他的阅读进度也得清
+        runtime.store.purge_user_links(target["username"])
     if removed:
         log.info("删除账号 %s 时一并删除 %d 篇论文", username, removed)
     return {"ok": True, "removed_papers": removed, "users": runtime.auth.list_users(),

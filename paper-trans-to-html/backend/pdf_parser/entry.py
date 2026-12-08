@@ -2,7 +2,7 @@
 
 见包文档 `backend/pdf_parser/__init__.py`。三类解析链并列：
 
-  * `backend` = `pymupdf` / `auto`：**本地解析方案**
+  * `backend` = `pymupdf`：**本地解析方案**
     （`backend/backend_pymupdf._parse_with_pymupdf`）—— PyMuPDF 文字层 + `local_parse_pipeline`
     的 texify 公式识别、OXR 版面分析（D-FINE）定位表格/插图、SLANet_plus 表格结构识别与插图提取。
     页面下发**逐行几何**（`pages[].texts[].lines[].runs[]`）与页面级公式框
@@ -40,7 +40,7 @@ from .backend.backend_pymupdf import (_parse_with_pymupdf)
 from .backend.backend_surya import (_parse_with_surya)
 from .backend.backend_unlimited_ocr import (_parse_with_unlimited_ocr)
 from .links import collect_links
-from .options import (load_options)
+from .options import load_options, resolve_auto
 from ..pdf_refs.refs_surya import split_surya_reference_blocks
 
 
@@ -101,6 +101,8 @@ def parse_pdf(pdf_path: Path, images_dir: Optional[Path] = None, *,
         文字层 + `local_parse_pipeline` 的 texify（公式）/ OXR 版面 + SLANet（表格）/
         矢量图与位图提取；前端逐行绝对定位渲染，公式走页面级 KaTeX 覆盖层。
         依赖/模型缺失时直接抛 `LocalParseUnavailable`（不回退）；
+        **`auto` 会先找能连通的后端**：本地解析方案 → Surya 2 → Unlimited-OCR，
+        都不可用才回落到本地方案并抛错（见 `options.resolve_auto`）；
       * `surya`：整页 OCR 走 Surya 2 —— 文字、公式（`<math>`→LaTeX）、插图都来自
         Surya，**不使用 PyMuPDF 版式**；失败直接抛 `SuryaUnavailable`
         （不会悄悄回退，免得看起来像解析成功了）；
@@ -118,6 +120,12 @@ def parse_pdf(pdf_path: Path, images_dir: Optional[Path] = None, *,
     """
     opts, warnings = load_options(config_file=config_file, overrides=options,
                                   backend=backend, account_options=account_options)
+    if opts["backend"] == "auto":
+        # auto：优先选一个能连通的后端（本地 → Surya → Unlimited-OCR），
+        # 选定后就按具体后端走对应解析链，告警里会写明为什么换了后端。
+        chosen, auto_warnings = resolve_auto(opts)
+        warnings.extend(auto_warnings)
+        opts["backend"] = chosen
     if images_dir is not None:
         # `_parse_with_pymupdf` / `_parse_with_surya` 里都要 images_dir.mkdir()，
         # str 会 AttributeError

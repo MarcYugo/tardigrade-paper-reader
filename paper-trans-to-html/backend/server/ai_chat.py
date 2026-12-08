@@ -8,6 +8,9 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+from functools import partial
+
+import anyio
 
 from ..agents.llm import LlmUnavailable
 from ..agents.skills.ai_read import (add_summary_item, locate_page,
@@ -165,32 +168,133 @@ def build_tool_executor(*, doc: dict, anno: dict, ai: dict, doc_id: str,
     return execute_tool
 
 
+def build_tool_executor_async(*, doc: dict, anno: dict, ai: dict, doc_id: str,
+                              pending_navigation: dict | None, navigation_answer):
+    """`build_tool_executor` 的异步门面：同步执行器放线程里跑。
+
+    执行器里有 Mongo 写入（`update_record`）和页面定位的 CPU 遍历，直接在
+    事件循环里调会卡住所有请求；包一层 `to_thread` 后，对话本身不占线程，
+    只在工具真正执行时短暂借用一下工作线程。
+    """
+    sync_execute = build_tool_executor(
+        doc=doc, anno=anno, ai=ai, doc_id=doc_id,
+        pending_navigation=pending_navigation, navigation_answer=navigation_answer)
+
+    async def execute_tool(name: str, args: dict) -> dict:
+        return await anyio.to_thread.run_sync(partial(sync_execute, name, args))
+
+    return execute_tool
+
+
 def sse_stream(chunks, *, ai: dict, history: list[dict], message: str,
                doc_id: str, tr: Translator):
-    """把 Agent 增量流式转成 SSE 帧，结束时把本轮问答落库。"""
+    """把 Agent 增量流式转成 SSE 帧，结束时把本轮问答落库。
+
+    中途失败时只要已经吐出过正文，就把这部分也落库 —— 否则用户刷新后
+    这一段回复会凭空消失，下一次提问的上下文也对不上。
+    """
     parts: list[str] = []
+    usage: dict | None = None
+
+    def persist() -> list[dict] | None:
+        reply = "".join(parts).strip()
+        if not reply:
+            return None
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        latest = dict(ai)
+        latest["chat"] = (history + [
+            {"role": "user", "content": message, "at": now},
+            {"role": "assistant", "content": reply, "at": now},
+        ])[-AI_KEEP_TURNS:]
+        runtime.store.update_record(doc_id, ai=latest)
+        return latest["chat"]
+
     try:
         for event in chunks:
-            if event.get("type") == "delta":
+            kind = event.get("type")
+            if kind == "usage":
+                # 用量只汇总进 done 帧（前端不关心独立事件）
+                usage = event.get("total_usage") or event.get("usage") or usage
+                continue
+            if kind == "delta":
                 parts.append(event.get("text") or "")
             yield sse(event)
     except LlmUnavailable as exc:
-        yield sse({"type": "error", "message": str(exc)})
+        chat = persist()
+        payload = {"type": "error", "message": str(exc)}
+        if chat:
+            payload["chat"] = chat
+        yield sse(payload)
         return
     except Exception as exc:                 # 客户端断开 / 上游抽风：别把连接吊死
         log.warning("AI 对话中断：%s", exc)
-        yield sse({"type": "error", "message": f"对话中断：{exc}"})
+        chat = persist()
+        payload = {"type": "error", "message": f"对话中断：{exc}"}
+        if chat:
+            payload["chat"] = chat
+        yield sse(payload)
         return
-    reply = "".join(parts).strip()
-    if not reply:
+    chat = persist()
+    if chat is None:
         yield sse({"type": "error", "message": "模型没有返回内容，请重试"})
         return
-    now = datetime.datetime.now().isoformat(timespec="seconds")
-    latest = dict(ai)
-    latest["chat"] = (history + [
-        {"role": "user", "content": message, "at": now},
-        {"role": "assistant", "content": reply, "at": now},
-    ])[-AI_KEEP_TURNS:]
-    runtime.store.update_record(doc_id, ai=latest)
-    yield sse({"type": "done", "chat": latest["chat"],
-               "ready": tr.ready, "status_text": tr.status_text})
+    done = {"type": "done", "chat": chat, "ready": tr.ready,
+            "status_text": tr.status_text}
+    if isinstance(usage, dict):
+        done["usage"] = usage
+    yield sse(done)
+
+
+async def sse_stream_async(chunks, *, ai: dict, history: list[dict], message: str,
+                           doc_id: str, tr: Translator):
+    """`sse_stream` 的异步版：不再占用工作线程，其余行为完全一致。"""
+    parts: list[str] = []
+    usage: dict | None = None
+
+    async def persist() -> list[dict] | None:
+        reply = "".join(parts).strip()
+        if not reply:
+            return None
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        latest = dict(ai)
+        latest["chat"] = (history + [
+            {"role": "user", "content": message, "at": now},
+            {"role": "assistant", "content": reply, "at": now},
+        ])[-AI_KEEP_TURNS:]
+        await anyio.to_thread.run_sync(
+            partial(runtime.store.update_record, doc_id, ai=latest))
+        return latest["chat"]
+
+    try:
+        async for event in chunks:
+            kind = event.get("type")
+            if kind == "usage":
+                usage = event.get("total_usage") or event.get("usage") or usage
+                continue
+            if kind == "delta":
+                parts.append(event.get("text") or "")
+            yield sse(event)
+    except LlmUnavailable as exc:
+        chat = await persist()
+        payload = {"type": "error", "message": str(exc)}
+        if chat:
+            payload["chat"] = chat
+        yield sse(payload)
+        return
+    except Exception as exc:
+        log.warning("AI 对话中断：%s", exc)
+        chat = await persist()
+        payload = {"type": "error", "message": f"对话中断：{exc}"}
+        if chat:
+            payload["chat"] = chat
+        yield sse(payload)
+        return
+    chat = await persist()
+    if chat is None:
+        yield sse({"type": "error", "message": "模型没有返回内容，请重试"})
+        return
+    done = {"type": "done", "chat": chat, "ready": tr.ready,
+            "status_text": tr.status_text}
+    if isinstance(usage, dict):
+        done["usage"] = usage
+    yield sse(done)

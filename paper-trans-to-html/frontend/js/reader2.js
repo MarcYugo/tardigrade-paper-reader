@@ -135,7 +135,7 @@
           attachFormulaBoxes, applySelRanges } = R2Selection({
     get DOC() { return DOC; },
     get sel() { return sel; }, set sel(v) { sel = v; },
-    findItem, itemById, lineOfChar, pages, pagesEl, GZ,
+    findItem, itemById, lineOfChar, pages, pagesEl, GZ, unit,
     paintFormulaMarks, rebuildItem, sentKey, sentOf, sentRange, setAnnoRanges,
     placeBar: (...a) => placeBar(...a),
     updateBar: (...a) => updateBar(...a),
@@ -671,6 +671,16 @@
         showErr: (msg) => showNotice(msg, true),
         getData: () => refsData,
         onUpdated: (d) => { refsData = d; refsUi.set(d); refsUi.markAll(); },
+        // 核验跑在后端后台任务里（关弹窗/刷新页面都不会中断）：用按钮反映运行状态
+        onRunning: (on) => {
+          const b = $("btnRefVerify");
+          if (!b) return;
+          if (!b.dataset.label) b.dataset.label = b.textContent.trim();
+          b.textContent = on ? "📚 核验中…" : b.dataset.label;
+          b.title = on
+            ? "文献核验正在后台进行：可以关掉弹窗，结果会自动刷新"
+            : "用 Agent 联网检索学术库，核验参考文献：文献链接 + 信任程度 + 核验状态";
+        },
       })
     : null;
   if ($("btnRefVerify")) {
@@ -1191,6 +1201,8 @@
       ]);
       normalizeDocPages();
       refsUi.set(refsData);
+      // 上次点了核验就直接刷新了页面？核验仍在后端跑，把进度轮询接上（按钮显示“核验中…”）
+      if (refVerifyUi) refVerifyUi.sync();
       perm = META.perm || "owner";
       docOwner = META.owner || "";
       myName = ((await authStatus()) || {}).username || "";   // 笔记作者标识用
@@ -1215,12 +1227,15 @@
         const tips = [];
         if (perm !== "owner") tips.push(shareNoteText());
         if (!(cfg && cfg.ready)) {
-          tips.push("⚠️ 未配置翻译服务：译文功能不可用。点右上角「⚙ 设置 → LLM 服务」填写服务地址与 API Key（也可在 config.json 里配），或安装 deep-translator 用免费兜底。");
+          tips.push("⚠️ 未配置翻译服务：译文功能不可用。点右上角「⚙ 设置 → LLM 服务」填写服务地址与 API Key（也可在 .env 里配），或安装 deep-translator 用免费兜底。");
         }
         // 解析后端就绪状态：本地解析方案/两条整页 OCR 链都是“全有或全无”，
         // 不满足条件时上传与重解析会失败，这里提前提示。
+        // `auto` **不能**按“本地解析方案”判：它会自己挑一个能连通的后端（本地 → Surya →
+        // Unlimited-OCR），实际用哪个看 `parser.effective`（服务端 `options.status()` 给的
+        // 就是 `resolve_auto()` 的结果）。只有三者都不可用（effective = unavailable）才提示，
+        // 否则本地方案的模型缺失会一直被误报成“正在走本地解析方案”。
         const pr = cfg && cfg.parser;
-        const localBackends = ["pymupdf", "auto"];
         if (pr && pr.backend === "surya" && pr.surya_ready !== true) {
           tips.push("⚠️ 解析后端现为 surya，但 Surya 2 还未就绪：" + (pr.surya_message || "") +
             "（上传 / 重解析会失败；点右上角「⚙ 设置 → 存储 / OCR」查看）");
@@ -1232,7 +1247,11 @@
           tips.push("⚠️ 解析后端现为 unlimited_ocr，但本地 Unlimited-OCR 服务与在线解析都不可用：" +
             (pr.unlimited_ocr_message || "") +
             "（上传 / 重解析会失败；点右上角「⚙ 设置 → 存储 / OCR」查看）");
-        } else if (pr && localBackends.indexOf(pr.backend) >= 0 && pr.local_ready !== true) {
+        } else if (pr && pr.backend === "auto" && (pr.effective || "unavailable") === "unavailable") {
+          tips.push("⚠️ 解析后端为「自动」，但本地解析方案、Surya 2、Unlimited-OCR 都不可用：" +
+            (pr.local_message || "缺少本地模型或依赖") +
+            "（上传 / 重解析会失败；点右上角「⚙ 设置 → 存储 / OCR」查看）");
+        } else if (pr && pr.backend === "pymupdf" && pr.local_ready !== true) {
           tips.push("⚠️ 解析后端现为「本地解析方案」，但本机还不具备条件：" +
             (pr.local_message || "缺少本地模型或依赖") +
             "（上传 / 重解析会失败；点右上角「⚙ 设置 → 存储 / OCR」查看）");

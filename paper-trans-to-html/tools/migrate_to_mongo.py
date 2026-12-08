@@ -5,16 +5,16 @@
 | 本地文件 | → MongoDB |
 | --- | --- |
 | `data/records.json` | `records` 集合 |
-| `data/docs/<id>/doc.json` | `documents` 集合 |
+| `data/docs/<id>/doc.json` | `documents`（论文卡片：元信息 + 高亮）+ `doc_pages`（一页一条） |
 | `data/docs/<id>/images/*` | `images` 桶（GridFS，插图本体） |
-| `data/docs/<id>/annotations.json` | `highlights` + `notes` 集合 |
-| `data/docs/<id>/translations.json` | `translations` 集合 |
+| `data/docs/<id>/annotations.json` | `documents.highlights` + `notes` 集合 |
+| `data/docs/<id>/translations.json` | `doc_pages.tr`（译文跟页存储，按「语言 + 文本」反查到块） |
 | `data/docs/<id>/seltrans.json` | `seltrans` 集合 |
 | `data/users.json` | `users` 集合（口令哈希原样搬，密码不变） |
 | `data/transfer_keys.json` | `transfer_keys` 集合（转交 Key，随账号一起搬） |
 | `data/llm.json` | `settings` 集合（`_id="llm"`） |
 
-插图也搬进库里（GridFS），所以迁完就只有 `documents.images` 一个来源，
+插图也搬进库里（GridFS），所以迁完就只有 `doc_pages.page.images` 一个来源，
 服务重启/换机器不再丢图；确认无误后 `data/docs/` 可以整个删掉。
 
 用法：
@@ -152,6 +152,13 @@ def main() -> int:
             total_trans += len(trans)
         if store:
             store.records.replace_one({"_id": doc_id}, dict(meta), upsert=True)
+            # 阅读进度：老结构（所有者顶层 + `reading.<用户名>`）搬进 reading 集合
+            owner = str(meta.get("owner") or "").strip()
+            if owner:
+                store.get_reading(doc_id, owner)      # 读到老值就顺手迁过去
+            for uname in (meta.get("reading") or {}):
+                if uname and uname != owner:
+                    store.get_reading(doc_id, uname)
         print(f"  · {doc_id}  {str(meta.get('title'))[:40]:42s} 高亮 {hl_n:>3} 笔记 {note_n:>3} 译文 {len(trans or {}):>3} 图片 {img_n:>3}")
     print(f"汇总      ：版式文档 {n_doc} 篇、标注 {n_anno} 篇、译文 {n_trans} 篇/共 {total_trans} 条"
           + ("、插图已跳过" if args.skip_images

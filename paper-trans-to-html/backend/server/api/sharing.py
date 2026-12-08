@@ -63,8 +63,8 @@ def api_del_share(request: Request, doc_id: str, username: str):
     items = [s for s in records.shared_entries(rec) if s["user"] != target]
     if len(items) == len(records.shared_entries(rec)):
         raise HTTPException(404, "这条共享不存在")
-    runtime.store.update_record(doc_id, shared=items,
-                        **records.drop_reading(rec, target))
+    runtime.store.update_record(doc_id, shared=items)
+    runtime.store.delete_reading(doc_id, target)      # 解除共享时顺手清掉他的进度
     log.info("%s 取消了 %s 对论文 %s 的共享", me, target, doc_id)
     return share_state(runtime.store.get_record(doc_id) or rec, me)
 
@@ -77,6 +77,7 @@ def api_leave_share(request: Request, doc_id: str):
     if perm == "owner":
         raise HTTPException(400, "这是你自己的论文，只能删除或取消别人的共享")
     items = [s for s in records.shared_entries(rec) if s["user"] != me]
-    runtime.store.update_record(doc_id, shared=items, **records.drop_reading(rec, me))
+    runtime.store.update_record(doc_id, shared=items)
+    runtime.store.delete_reading(doc_id, me)
     log.info("%s 退出了论文 %s 的共享", me, doc_id)
     return {"ok": True}

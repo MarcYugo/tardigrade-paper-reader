@@ -62,11 +62,14 @@
 }
 .login-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .login-logo {
-  width: 42px; height: 42px; border-radius: 12px; background: var(--accent-soft);
+  width: 48px; height: 48px; border-radius: 14px; background: var(--accent-soft);
   color: var(--accent); font-size: 22px; display: flex; align-items: center; justify-content: center;
-  flex: none; overflow: hidden;
+  flex: none; overflow: hidden; padding: 5px;
 }
-.login-logo img { width: 100%; height: 100%; display: block; object-fit: cover; border-radius: inherit; }
+.login-logo img {
+  width: 100%; height: 100%; display: block; object-fit: contain; border-radius: inherit;
+  filter: var(--logo-filter); transition: filter .2s ease;   /* 暗夜模式整幅反相成偏白 */
+}
 .login-head h1 { font-size: 18px; margin: 0 0 3px; }
 .login-sub { font-size: 12.5px; color: var(--mut); margin: 0; }
 .login-form .login-tip { font-size: 12.5px; color: var(--mut); line-height: 1.75; margin: 0 0 14px; }
@@ -152,13 +155,14 @@
   font-size: 13px; font-weight: 700; color: #fff; background: #9aa4b5;
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, .08);
 }
-.drop-av.k-deepseek { background: linear-gradient(135deg, #5b7cff, #2f4bd8); }
-.drop-av.k-openai    { background: linear-gradient(135deg, #17c39a, #0d8f6d); }
-.drop-av.k-anthropic { background: linear-gradient(135deg, #d97757, #b0492d); }
-.drop-av.k-custom    { background: linear-gradient(135deg, #a06bff, #6d3ff0); }
-.drop-av.k-google    { background: linear-gradient(135deg, #ffb54d, #e0721d); }
 .drop-av.k-lang      { background: linear-gradient(135deg, #8ea2c6, #5b6f96); font-size: 11.5px; }
 .drop-av.k-new      { background: var(--bg-soft); color: var(--accent); border: 1px dashed var(--line-hover); }
+/* 服务商标志：白底小方块 + 官方 logo（`logo/provider/*.svg`）。
+   白底保证单色（黑）与彩色 logo 在深色 / 浅色主题下都清晰。 */
+.drop-av.prov-av { background: #fff; border: 1px solid var(--line); box-shadow: none; }
+.drop-av.prov-av img { width: 18px; height: 18px; display: block; }
+/* 兼容服务没有品牌 logo，用内联插件图标（深灰，跟白底配） */
+.drop-av.prov-av svg { width: 18px; height: 18px; display: block; color: #1f2430; }
 /* 共享弹窗里的账号头像：按用户名固定挑一个渐变色 */
 .drop-av.u1 { background: linear-gradient(135deg, #5b7cff, #2f4bd8); }
 .drop-av.u2 { background: linear-gradient(135deg, #17c39a, #0d8f6d); }
@@ -199,7 +203,56 @@
 .drop-sep { height: 1px; background: var(--line); margin: 5px 6px; }
 .drop-empty { padding: 10px; font-size: 12.5px; color: var(--mut); text-align: center; }
 
+/* ---------- 服务类型：二维矩阵（每个服务商一个方块，方块内是品牌标志） ---------- */
+/* 与语言 / OCR 的列表式浮层区分开：这里用 grid 排成 3 列方块，不再是一行一条 */
+.drop-menu.drop-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px;
+  grid-auto-rows: 1fr;            /* 每行等高的方块（最后一行只剩 1 个也不塌） */
+  padding: 8px; max-height: min(58vh, 330px); overflow: auto;
+}
+/* 弹窗里下方放不开时翻到按钮上方（由 common.js 的 fitMenu() 加类） */
+.drop-menu.drop-up { top: auto; bottom: calc(100% + 6px); }
+.prov-tile {
+  position: relative; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 7px; padding: 12px 4px 9px; min-height: 74px;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--bg-soft);
+  font-family: inherit; color: var(--ink); cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, transform .15s ease, box-shadow .15s ease;
+}
+.prov-tile:hover {
+  border-color: var(--line-hover); background: var(--card); transform: translateY(-1px);
+  box-shadow: 0 8px 18px rgba(20, 30, 60, .16);
+}
+.prov-tile:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.prov-tile.on {
+  border-color: var(--accent); background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.prov-tile .drop-av { width: 34px; height: 34px; border-radius: 11px; }
+.prov-tile .drop-av img,
+.prov-tile .drop-av svg { width: 22px; height: 22px; }
+.prov-tile-name {
+  max-width: 100%; font-size: 11.5px; font-weight: 600; line-height: 1.2; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.prov-tile-check {
+  position: absolute; top: 5px; left: 6px; font-size: 10.5px; font-weight: 700;
+  color: var(--accent); opacity: 0; transition: opacity .15s ease;
+}
+.prov-tile.on .prov-tile-check { opacity: 1; }
+.prov-tile-badge {
+  position: absolute; top: -7px; right: 6px; padding: 1px 6px;
+  font-size: 9.5px; font-weight: 600; color: var(--accent);
+  background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+}
+/* 窄屏（登录页引导卡片）：矩阵方块留白略减，收起态的副标题也让位给名称 */
 @media (max-width: 420px) {
+  .drop-menu.drop-grid { gap: 6px; padding: 6px; }
+  .prov-tile { min-height: 66px; padding: 10px 3px 8px; gap: 6px; }
+  .prov-tile .drop-av { width: 30px; height: 30px; border-radius: 9px; }
+  .prov-tile .drop-av img,
+  .prov-tile .drop-av svg { width: 19px; height: 19px; }
+  .prov-tile-name { font-size: 11px; }
   .drop-sub { display: none; }
   .drop-btn { padding: 8px 10px; }
 }
@@ -214,7 +267,10 @@
 .sh-drop .drop-item .drop-av { width: 30px; height: 30px; border-radius: 9px; }
 /* 权限：整行等分的分段按钮，比原生 select 直观得多 */
 .sh-permseg { display: flex; width: 100%; }
-.sh-permseg button { flex: 1; justify-content: center; padding: 9px 10px; font-size: 13px; }
+.sh-permseg button { flex: 1; justify-content: center; padding: 9px 10px; font-size: 13px; font-weight: 600; }
+/* 选中项跟着同弹窗里的服务方磁贴（.prov-tile.on）走：主色描边 + 浅主色底。
+   共享弹窗是「设置类」界面，选中态用主色比纯白浮起更明确，暗夜模式下也有对比。 */
+.sh-permseg button.on { color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .row-actions .btn#shAdd { flex: 1; justify-content: center; }
 .sh-empty { padding: 14px; text-align: center; font-size: 12.5px; color: var(--mut); }
 

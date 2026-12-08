@@ -12,7 +12,7 @@
   所以 `merged()` / `translator_config()` 这些老逻辑不用改。
 
 老记录（只有顶层一份、没有 `profiles`）会在读取时自动当作一个名为“默认”的配置槽，
-无需数据迁移；3 套都删光时会连账号级覆盖一起清掉，回落到环境变量 / `config.json`。
+无需数据迁移；3 套都删光时会连账号级覆盖一起清掉，回落到环境变量 / `.env`。
 
 > 早期版本这里是**全局一份**（MongoDB `settings` 集合 `_id="llm"` / `data/llm.json`）。
 > 升级时那份配置会被**归给最早创建的账号**（见 `adopt_legacy()`），其它账号重新填，
@@ -23,12 +23,12 @@
 | 来源 | 说明 |
 | --- | --- |
 | 本账号设置 | `users.prefs.llm`；`api_key` 只要写过就以它为准（写成空串表示清空） |
-| 环境变量 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `TRANSLATOR_BACKEND` |
-| `config.json` | 安装级默认（兼容旧配置）：`deepseek_api_key` 等 |
+| 环境变量 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `LLM_BACKEND`（可写在仓库根 `.env`） |
+| 旧 `config.json` | **仅为兼容旧调用方**：只在显式传入 `config_file` 时读取，默认不再读它 |
 | 内置默认 | DeepSeek 官方地址 + `deepseek-chat` |
 
 **隔离说明**：A 账号保存的 Key 只存在于 A 的账号记录里，B 账号读到的是 B 自己的
-（没有就落到环境变量/`config.json` 的安装级默认），绝不会用到 A 的 Key。
+（没有就落到环境变量 / `.env` 的安装级默认），绝不会用到 A 的 Key。
 明文 Key 只在服务端使用，接口一律回打码串。
 
 **翻译目标语言**（`target_lang`）另存在 `users.prefs.target_lang`（与 `prefs.llm` 平级），
@@ -37,7 +37,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import uuid
 from datetime import datetime
@@ -84,13 +83,13 @@ def _profile_label(p: dict, idx: int) -> str:
 
 # 字段 -> 环境变量名
 ENV_MAP = {
-    "provider": "TRANSLATOR_BACKEND",
+    "provider": "LLM_BACKEND",
     "base_url": "DEEPSEEK_BASE_URL",
     "model": "DEEPSEEK_MODEL",
     "api_key": "DEEPSEEK_API_KEY",
 }
 
-# 字段 -> config.json 里的旧键名
+# 字段 -> 旧 config.json 里的键名（仅为兼容显式传入的旧配置文件）
 LEGACY_KEYS = {
     "provider": "backend",
     "base_url": "deepseek_base_url",
@@ -102,6 +101,8 @@ PROVIDERS = {
     "deepseek": "DeepSeek",
     "openai": "OpenAI",
     "anthropic": "Anthropic (Claude)",
+    "grok": "xAI Grok",
+    "qwen": "通义千问 Qwen",
     "custom": "OpenAI 兼容服务(自建/中转)",
     "google": "Google 免费兜底(无需 Key)",
 }
@@ -123,23 +124,24 @@ SRC_TEXT = {
 
 # ---------------- 学术库检索（参考文献核验）配置 ----------------
 # 与 LLM 配置一样**按账号存**（`users.prefs.scholar`），没配就回落环境变量 / `.env`。
-SCHOLAR_FIELDS = ("openalex_key", "semantic_scholar_key", "s2_base_url", "mailto")
-# Semantic Scholar 默认走兼容代理（官方直连经常 429）：地址只到 `/s2`，
-# 后面接 `/graph/v1/…`，鉴权是 `Authorization: Bearer <令牌>`。
-S2_DEFAULT_BASE = "https://s2api.ominiai.cn/s2"
-SCHOLAR_DEFAULTS = {"openalex_key": "", "semantic_scholar_key": "",
-                    "s2_base_url": S2_DEFAULT_BASE, "mailto": ""}
+SCHOLAR_FIELDS = ("openalex_key", "mailto",
+                  "web_search_provider", "web_search_key", "web_search_url")
+SCHOLAR_DEFAULTS = {"openalex_key": "", "mailto": "",
+                    "web_search_provider": "", "web_search_key": "",
+                    "web_search_url": ""}
 SCHOLAR_ENV = {
     "openalex_key": "OPENALEX_API_KEY",
-    "semantic_scholar_key": "SEMANTIC_SCHOLAR_API_KEY",
-    "s2_base_url": "SEMANTIC_SCHOLAR_BASE_URL",
     "mailto": "SCHOLARLY_MAILTO",
+    "web_search_provider": "WEB_SEARCH_PROVIDER",
+    "web_search_key": "WEB_SEARCH_API_KEY",
+    "web_search_url": "WEB_SEARCH_URL",
 }
 SCHOLAR_LABELS = {
     "openalex_key": "OpenAlex API Key",
-    "semantic_scholar_key": "Semantic Scholar 令牌（Key）",
-    "s2_base_url": "Semantic Scholar 服务地址（官方 / 代理）",
     "mailto": "联系邮箱（Crossref / OpenAlex polite pool）",
+    "web_search_provider": "网页搜索（留空自动用 DuckDuckGo；可填 bing / serper / brave / tavily / custom）",
+    "web_search_key": "网页搜索 API Key",
+    "web_search_url": "网页搜索地址（custom 时必填）",
 }
 
 # ---------------- 绘图沙盒（Agent 笔记图片）配置 ----------------
@@ -239,7 +241,7 @@ class SettingsStore:
         self._cfg_mtime: float | None = None
         self._cfg_cache: dict = {}
 
-    # ---------------- 安装级默认（config.json） ----------------
+    # ---------------- 旧版安装级默认（仅在显式传入 config_file 时） ----------------
     def _config_json(self) -> dict:
         p = Path(self.config_file) if self.config_file else None
         if not p or not p.exists():
@@ -389,7 +391,7 @@ class SettingsStore:
                         mirror: dict | None, user: str = "") -> dict:
         """落盘：写入配置槽 + 生效槽 + 顶层镜像（顶层镜像决定实际用哪套）。
 
-        `mirror=None` 表示**不再覆盖账号级配置**（留给环境变量 / `config.json` 生效），
+        `mirror=None` 表示**不再覆盖账号级配置**（留给环境变量 / `.env` 生效），
         只在“最后一套配置也被删掉”时用。
         """
         if not self.prefs:
@@ -417,7 +419,7 @@ class SettingsStore:
             if isinstance(v, str) and (field == "api_key" or v.strip()):
                 out[field] = SRC_ACCOUNT
                 continue
-            if (os.environ.get(ENV_MAP[field]) or "").strip():
+            if (env_value(ENV_MAP[field]) or "").strip():
                 out[field] = SRC_ENV
                 continue
             legacy = cfg.get(LEGACY_KEYS[field])
@@ -441,12 +443,12 @@ class SettingsStore:
                 if field == "api_key" or v.strip():
                     out[field] = v.strip()
                     continue
-            # 2) 环境变量
-            env = (os.environ.get(ENV_MAP[field]) or "").strip()
+            # 2) 环境变量 / `.env`
+            env = (env_value(ENV_MAP[field]) or "").strip()
             if env:
                 out[field] = env
                 continue
-            # 3) 安装级默认 config.json
+            # 3) 旧 config.json（仅在显式传入 config_file 时存在）
             legacy = cfg.get(LEGACY_KEYS[field])
             if isinstance(legacy, str) and legacy.strip():
                 out[field] = legacy.strip()
@@ -455,9 +457,9 @@ class SettingsStore:
         return out
 
     def translator_config(self, username: str) -> dict:
-        """给 `Translator` 用的配置：config.json 原样 + 该账号的 LLM 覆盖项 + 目标语言。
+        """给 `Translator` 用的配置：旧 config.json（可选）+ 该账号的 LLM 覆盖项 + 目标语言。
 
-        注意要把 config.json 里的旧键(`deepseek_api_key` 等)删掉：它们已经被
+        注意要把旧配置里的键(`deepseek_api_key` 等)删掉：它们已经被
         `merged()` 按优先级吸收过了，留着会让“显式清空 Key”又被旧键救回来。
         """
         cfg = dict(self._config_json())
@@ -576,7 +578,7 @@ class SettingsStore:
         """删除一套配置，返回删除后仍在生效的槽 id（可能为空）。
 
         删掉的若是当前生效那套，会自动切到剩下的第一套；**一套都不剩时连账号级
-        配置一起清掉**，回落到环境变量 / `config.json` / 内置默认。
+        配置一起清掉**，回落到环境变量 / `.env` / 内置默认。
         """
         pid = (profile_id or "").strip()
         profs = self._profiles_raw(username)
@@ -622,8 +624,8 @@ class SettingsStore:
     # ---------------- 学术库检索（参考文献核验）配置 ----------------
     #
     # 存在 `users.prefs.scholar`，与 LLM 配置完全同构：按账号隔离、Key 一律打码回前端；
-    # 没配就回落环境变量 / `.env`（`OPENALEX_API_KEY` / `SEMANTIC_SCHOLAR_API_KEY` /
-    # `SCHOLARLY_MAILTO`）。Agent 导出时用 `scholar_merged()` 取明文传进去。
+    # 没配就回落环境变量 / `.env`（`OPENALEX_API_KEY` / `WEB_SEARCH_PROVIDER` /
+    # `WEB_SEARCH_API_KEY` / `SCHOLARLY_MAILTO` 等）。Agent 导出时用 `scholar_merged()` 取明文传进去。
     def _account_scholar(self, username: str) -> dict:
         """本账号保存过的学术库字段（没写过的键不出现，便于逐字段回退）。"""
         if not self.prefs or not username:
@@ -673,10 +675,11 @@ class SettingsStore:
             "owner": username,
             "openalex_key_set": bool(merged["openalex_key"]),
             "openalex_key_masked": mask_key(merged["openalex_key"]),
-            "semantic_scholar_key_set": bool(merged["semantic_scholar_key"]),
-            "semantic_scholar_key_masked": mask_key(merged["semantic_scholar_key"]),
-            "s2_base_url": merged["s2_base_url"],
             "mailto": merged["mailto"],
+            "web_search_provider": merged["web_search_provider"],
+            "web_search_key_set": bool(merged["web_search_key"]),
+            "web_search_key_masked": mask_key(merged["web_search_key"]),
+            "web_search_url": merged["web_search_url"],
             "fields": {f: {"label": SCHOLAR_LABELS[f], "env": SCHOLAR_ENV[f]}
                        for f in SCHOLAR_FIELDS},
             "sources": src,
@@ -687,24 +690,26 @@ class SettingsStore:
         }
 
     def save_scholar(self, username: str, *, openalex_key: str | None = None,
-                     semantic_scholar_key: str | None = None,
-                     s2_base_url: str | None = None,
-                     mailto: str | None = None, user: str = "") -> dict:
+                     mailto: str | None = None,
+                     web_search_provider: str | None = None,
+                     web_search_key: str | None = None,
+                     web_search_url: str | None = None, user: str = "") -> dict:
         """保存本账号的学术库配置。
 
-        `None` = 这项不改；`""` = 明确清空（服务地址清空则回到默认代理）。
+        `None` = 这项不改；`""` = 明确清空。
         """
         if not self.prefs:
             raise RuntimeError("没有配置存储后端（prefs），无法保存学术库设置")
-        if s2_base_url is not None and s2_base_url.strip() \
-                and not s2_base_url.strip().startswith(("http://", "https://")):
-            raise ValueError("Semantic Scholar 服务地址必须是 http(s):// 开头")
+        if web_search_url is not None and web_search_url.strip() \
+                and not web_search_url.strip().startswith(("http://", "https://")):
+            raise ValueError("网页搜索地址必须是 http(s):// 开头")
         data = {k: v for k, v in self._account_scholar(username).items()
                 if k in SCHOLAR_FIELDS}
         for field, value in (("openalex_key", openalex_key),
-                             ("semantic_scholar_key", semantic_scholar_key),
-                             ("s2_base_url", s2_base_url),
-                             ("mailto", mailto)):
+                             ("mailto", mailto),
+                             ("web_search_provider", web_search_provider),
+                             ("web_search_key", web_search_key),
+                             ("web_search_url", web_search_url)):
             if value is not None:
                 data[field] = str(value).strip()
         data["updated_at"] = datetime.now().isoformat(timespec="seconds")

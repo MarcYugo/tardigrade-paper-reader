@@ -1,7 +1,7 @@
 /* 文献核验弹窗（阅读页顶栏「📚 文献核验」）
    ────────────────────────────────────────────────────────────────
    后端：`POST /api/doc/{id}/refs/verify`（backend/ref_verify.py）
-     · 用 Agent 的学术库检索工具链（Crossref / OpenAlex / Semantic Scholar / arXiv）
+     · 用统一的检索层（OpenAlex → Crossref → arXiv → 网页搜索 Bing/Serper/Brave/Tavily）
        把**整张参考文献列表**逐条查一遍，得到文献链接 + 信任程度；
      · 结果跟论文数据一样存进存储后端，刷新/换浏览器/隔天再看都还在；
      · 重复核验只补查没有结论的条目（`refresh` 可强制重查）。
@@ -10,10 +10,16 @@
    三种状态**只用图标**表示（文字只放在 title 里）：
      ✓ 核验通过（passed）  ✕ 核验不通过（failed）  ? 待核验（pending）
 
+   **核验跑在后端后台线程里**（`POST /refs/verify` 立即返回，见
+   `backend/ref_verify.py: start_verify`）：所以弹窗可以随时关掉，核验不会中断；
+   关掉后再打开、甚至刷新页面，只要 `GET /refs/verify/status` 还是 `running`，
+   就自动接上轮询继续显示进度条。
+
    用法：const ui = R2RefVerify({ docId, api, getData, onUpdated, toast });
         ui.open();
    `getData()` 返回当前 `/refs` 响应；`onUpdated(data)` 在核验后把新的 refs 数据
-   交给阅读器（重新打引用标记），这样卡片不用刷新页面就能看到核验结果。
+   交给阅读器（重新打引用标记），这样卡片不用刷新页面就能看到核验结果；
+   `onRunning(bool)` 可选，用来把“正在核验”反映到顶栏按钮上。
 */
 window.R2RefVerify = function (deps) {
   "use strict";
@@ -22,6 +28,7 @@ window.R2RefVerify = function (deps) {
   const api = deps.api;
   const getData = deps.getData || (() => null);
   const onUpdated = deps.onUpdated || (() => {});
+  const onRunning = deps.onRunning || (() => {});
   const toast = deps.toast || (() => {});
   const showErr = deps.showErr || (() => {});
 
@@ -32,8 +39,17 @@ window.R2RefVerify = function (deps) {
   };
 
   let m = null;              // 弹窗（单例）
-  let busy = false;
+  let busy = false;          // 后端是否正在核验（跟弹窗开没开**无关**）
+  let stopping = false;      // 已点「停止核验」，等后端收尾（在飞的那几条请求跑完）
   let listEl = null, sumEl = null, errEl = null, runBtn = null;
+  let progEl = null, progFill = null, progTxt = null;
+  let runInfo = null;        // 后端最近一次的核验进度（start_verify / status 返回）
+  let pollTimer = null;
+  let pollStart = 0;
+  let ticks = 0;
+  let ticking = false;
+  const POLL_MS = 1500;                 // 进度轮询间隔
+  const POLL_MAX_MS = 10 * 60 * 1000;   // 轮询保险丝：后端卡死也不无限转
 
   function mk(tag, cls, text) {
     const el = document.createElement(tag);
@@ -53,7 +69,7 @@ window.R2RefVerify = function (deps) {
           <button class="modal-x" data-close title="关闭">×</button></div>
         <div class="modal-body">
           <p class="hint" style="margin:0 0 10px">
-            Agent 会逐条检索 Crossref / OpenAlex / Semantic Scholar / arXiv，
+            Agent 会逐条检索 OpenAlex / Crossref / arXiv / 网页搜索（Bing 等），
             给出<b>文献链接</b>与<b>信任程度</b>；结果按论文保存，下次打开直接复用。
             状态只用图标表示：
             <span class="rp-vs v-ok">✓</span> 核验通过 ·
@@ -63,6 +79,10 @@ window.R2RefVerify = function (deps) {
           <p class="hint" style="margin:0 0 12px">
             想提高命中率可在「📤 导出 → 🔗 学术库 Key」填自备 Key（跟账号走，不填也能用）。
           </p>
+          <div class="rv-prog" id="rvProg" hidden>
+            <div class="rv-prog-bar"><i id="rvProgFill"></i></div>
+            <span class="rv-prog-txt" id="rvProgTxt"></span>
+          </div>
           <div class="rv-sum" id="rvSum"></div>
           <p class="rv-force" id="rvForce" hidden>
             核验不通过 / 待核验的可以隔一段时间再查，或者
@@ -82,17 +102,21 @@ window.R2RefVerify = function (deps) {
     sumEl = m.querySelector("#rvSum");
     errEl = m.querySelector("#rvErr");
     runBtn = m.querySelector("#rvRun");
-    runBtn.title = "只核验还没有结论的条目（已通过 / 不通过的直接复用，不联网）";
-    runBtn.onclick = () => run(false);
+    progEl = m.querySelector("#rvProg");
+    progFill = m.querySelector("#rvProgFill");
+    progTxt = m.querySelector("#rvProgTxt");
+    runBtn.onclick = onRunClick;
     const forceBtn = m.querySelector("#rvForceBtn");
     if (forceBtn) forceBtn.onclick = () => run(true);
     m.querySelectorAll("[data-close]").forEach(b => { b.onclick = close; });
     document.addEventListener("keydown", onKey);
   }
 
+  /* 弹窗随时可关：核验跑在后端后台线程，关掉不影响进度（轮询也继续，
+     这样关着弹窗时跑完也能自动刷新卡片并提示结果）。 */
   function close() {
-    if (busy) return;                 // 核验进行中：按钮/遮罩/× 都关不掉
-    if (m) { m.remove(); m = null; listEl = sumEl = errEl = runBtn = null; }
+    if (m) { m.remove(); m = null; listEl = sumEl = errEl = runBtn = null;
+             progEl = progFill = progTxt = null; }
     document.removeEventListener("keydown", onKey);
   }
   function onKey(e) { if (e.key === "Escape") close(); }
@@ -127,6 +151,7 @@ window.R2RefVerify = function (deps) {
     if (force) force.hidden = !(c.total > 0 && at);
 
     listEl.textContent = "";
+    renderProg();
     if (!entries.length) {
       listEl.appendChild(mk("div", "hint", "这篇论文没有识别到参考文献。"));
       return;
@@ -163,6 +188,35 @@ window.R2RefVerify = function (deps) {
     }
   }
 
+  /* 进度条：后端后台任务跑到哪了（`runInfo` 来自 start_verify / status 接口） */
+  function renderProg() {
+    if (!progEl) return;
+    const run = runInfo;
+    if (!run || !run.running) { progEl.hidden = true; return; }
+    const total = Number(run.total) || 0;
+    const done = Math.min(Number(run.done) || 0, total || Number(run.done) || 0);
+    const pct = total > 0 ? Math.round(done * 100 / total) : 0;
+    const c = run.counts || {};
+    progEl.hidden = false;
+    if (progFill) progFill.style.width = pct + "%";
+    if (progTxt) {
+      if (stopping) {
+        // 已经点了「停止核验」：进度已不再前进，等后端把在飞的那几条跑完
+        progTxt.textContent = "正在停止核验…（已查完的条目会保存，剩下的留作「待核验」）";
+      } else if (!total) {
+        // 后端刚开跑、还没报第一批进度：别显示成“0 条从头开始”，
+        // 让人以为又把已核验的全查了一遍
+        progTxt.textContent = "核验中…（已核验的直接复用，只查剩下的）"
+          + "　关掉弹窗也没关系，后台会继续跑";
+      } else {
+        progTxt.textContent = "核验中… " + done + " / " + total + " 条（✓ "
+          + (c.passed || 0) + " · ✕ " + (c.failed || 0) + " · ? " + (c.pending || 0) + "）"
+          + (run.reused ? "，复用 " + run.reused + " 条" : "")
+          + "　关掉弹窗也没关系，后台会继续跑";
+      }
+    }
+  }
+
   /* 条目编号：编号制 `[n]`；作者-年份制取 `[Author, Year]` 的姓氏 + 年份 */
   function labelOf(e) {
     if (!e) return "•";
@@ -185,74 +239,219 @@ window.R2RefVerify = function (deps) {
     return Math.max(0, (c.total || 0) - (c.passed || 0) - (c.failed || 0));
   }
 
-  /* 主按钮文案跟着待核验数量走：0 条时就不点它了（要用「强制重新联网核验」） */
+  /* 主按钮文案跟着待核验数量走：
+     · 还有待核验的 → “核验未核验的（N 条）”，只补查这些；
+     · 全部已有结论 → “重新核验（全部重查）”，点击就是整篇重查。
+       以前这时按钮是个空动作（只弹一句看不见的 toast），看起来就像按钮坏了。 */
   function updateRunLabel() {
     if (!runBtn) return;
     const c = counts();
     const pending = pendingCount();
-    if (!c.total) runBtn.textContent = "开始核验";
-    else if (pending > 0) runBtn.textContent = "核验未核验的（" + pending + " 条）";
-    else runBtn.textContent = "重新核验";
+    if (!c.total) {
+      runBtn.textContent = "开始核验";
+      runBtn.title = "这篇论文还没有识别到参考文献";
+    } else if (pending > 0) {
+      runBtn.textContent = "核验未核验的（" + pending + " 条）";
+      runBtn.title = "只核验还没有结论的条目（已通过 / 不通过的直接复用，不联网）";
+    } else {
+      runBtn.textContent = "重新核验（全部重查）";
+      runBtn.title = "已全部核验过：点击会整篇重新联网核验，覆盖已有结论";
+    }
+  }
+
+  /* 主按钮：没有在跑 → 开始 / 补查 / 重查；正在跑 → 停止核验 */
+  function onRunClick() {
+    if (busy) { stopRun(); return; }
+    const c = counts();
+    if (!c.total) { toast("这篇论文没有识别到参考文献，暂时无法核验"); return; }
+    run(pendingCount() > 0 ? false : true);
+  }
+
+  /* 停止核验：后端是协作式的（下一轮调度就不再下发新任务，≤1s 生效），
+     但已经在飞的那几条请求要自己跑完，所以要等 `running:false` 才算真停。
+     期间按钮置灰显示「正在停止…」，避免重复点。 */
+  async function stopRun() {
+    if (!busy || stopping) return;
+    stopping = true;
+    if (runBtn) { runBtn.disabled = true; runBtn.textContent = "正在停止…"; }
+    renderProg();
+    try {
+      const st = await api("/api/doc/" + docId + "/refs/verify/stop",
+                           { method: "POST" });
+      applyRun(st || {});
+      if (st && st.running) startPoll();   // 还在收尾：继续轮询到它真正结束
+    } catch (err) {
+      stopping = false;
+      setBusy(busy);
+      const msg = "停止失败：" + ((err && err.message) || err);
+      setErr(msg);
+      showErr(msg);
+    }
   }
 
   function setBusy(on) {
-    busy = on;
+    busy = !!on;
+    if (!busy) stopping = false;
+    onRunning(busy);
     if (!m) return;
-    runBtn.disabled = on;
-    if (on) runBtn.textContent = "核验中…（可能需要几十秒）";
-    else updateRunLabel();
+    // 核验中按钮**不置灰**：点它就是「停止核验」（后端协作式停止，见 stopRun）
+    runBtn.disabled = !!stopping;
+    if (busy) {
+      runBtn.textContent = stopping ? "正在停止…" : "停止核验";
+      runBtn.title = stopping
+        ? "正在等后端收尾：已查完的条目已保存，未查的留作待核验"
+        : "点击停止本轮核验：已查完的条目会保存，未查的留作待核验，下次接着查";
+    } else {
+      updateRunLabel();
+    }
     const forceBtn = m.querySelector("#rvForceBtn");
-    if (forceBtn) forceBtn.disabled = on;
-    m.classList.toggle("modal-busy", on);
+    if (forceBtn) forceBtn.disabled = busy;
+    m.classList.toggle("modal-busy", busy);
+    renderProg();
+  }
+
+  /* ================= 进度轮询 =================
+     后端 `POST /refs/verify` 立刻返回（核验在后台线程跑），这里按 1.5s 轮询
+     `GET /refs/verify/status`：弹窗开着就更新进度条，关着就静默跟到结束。 */
+
+  function startPoll() {
+    if (pollTimer) return;
+    pollStart = Date.now();
+    ticks = 0;
+    pollTimer = setInterval(tick, POLL_MS);
+    tick();                            // 立刻来一次，不用等满 1.5s
+  }
+
+  function stopPoll() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  /* 把后端返回的进度套到 UI 上（弹窗没开就只记状态，打开时自然就显示） */
+  function applyRun(st) {
+    if (!st || typeof st !== "object") return;
+    runInfo = st;
+    stopping = !!(st.running && st.stopping);
+    setBusy(!!st.running);
+  }
+
+  async function refreshData() {
+    const d = await api("/api/doc/" + docId + "/refs").catch(() => null);
+    if (d) onUpdated(d);
+    render();
+    return d;
+  }
+
+  /* 一轮核验结束：拉一次最新结果 → 重打引用标记 → 提示 */
+  async function finish(st) {
+    await refreshData();
+    setBusy(false);
+    if (st && st.error) {
+      setErr(st.error);
+      showErr(st.error);
+      return;
+    }
+    if (st && st.message) { toast(st.message); return; }
+    const c = counts();
+    const left = pendingCount();
+    if (left > 0) {
+      // 进度条到 100% 只代表「本轮都查过了」，不代表每条都有结论：
+      // 学术库没返回（网络不可用 / 被限流）的那些仍是「待核验」。
+      toast("文献核验结束：通过 " + (c.passed || 0) + " / 不通过 " + (c.failed || 0)
+            + "；还有 " + left + " 条待核验（多为学术库未返回 / 被限流），"
+            + "可稍后再点「核验未核验的」重试");
+    } else {
+      toast("文献核验完成：通过 " + (c.passed || 0) + " / 不通过 " + (c.failed || 0)
+            + " / 待核验 0");
+    }
+  }
+
+  async function tick() {
+    if (ticking) return;               // 上一次还没回来：跳过这一轮，别堆积请求
+    ticking = true;
+    try {
+      let st = null;
+      try {
+        st = await api("/api/doc/" + docId + "/refs/verify/status");
+      } catch (e) { st = null; }       // 偶发网络错误：下一轮再试
+      if (st) applyRun(st);
+      if (Date.now() - pollStart > POLL_MAX_MS) {
+        stopPoll();
+        setBusy(false);
+        return;
+      }
+      if (!st) return;                 // 拿不到状态：保持轮询
+      if (st.running) {
+        // 每 3 轮（≈4.5s）顺便拉一次 /refs，让列表里的条目**边查边亮**
+        if (++ticks % 3 === 0) await refreshData();
+        return;
+      }
+      stopPoll();
+      await finish(st);
+    } finally {
+      ticking = false;
+    }
   }
 
   /* ================= 跑核验 =================
-     refresh=false（主按钮）：**只核验未核验的** —— 已通过 / 不通过的一律由后端复用，
-       一条都不需要查时干脆不联网，直接提示用户用「强制重新联网核验」。
-     refresh=true（强制重查）：整篇全部重查。 */
+     refresh=false（「核验未核验的」）：**只核验未核验的** —— 已通过 / 不通过的一律由后端复用；
+     refresh=true（「重新核验（全部重查）」/「强制重新联网核验」）：整篇全部重查。 */
   async function run(refresh) {
     if (busy) return;
     setErr("");
-    if (!refresh) {
-      const pending = pendingCount();
-      if (counts().total > 0 && pending <= 0) {
-        toast("没有待核验的文献：已核验的结果会直接复用。要整篇重查请用「强制重新联网核验」");
-        return;
-      }
+    if (!refresh && counts().total > 0 && pendingCount() <= 0) {
+      // 兜底：主按钮在“全部已有结论”时会直接走 refresh=true，正常不会到这里。
+      // 真到了这里也要让人看得见（toast 的 z-index 已高于弹窗）。
+      toast("没有待核验的文献：已核验的结果会直接复用。要整篇重查请用「重新核验（全部重查）」");
+      return;
     }
+    stopping = false;                  // 新一轮核验：清掉上一轮的「停止中」状态
     setBusy(true);
-    const startedAt = Date.now();
     try {
-      await api("/api/doc/" + docId + "/refs/verify",
-                { method: "POST",
-                  json: refresh ? { refresh: true } : { only_pending: true } });
-      const data = await api("/api/doc/" + docId + "/refs");
-      onUpdated(data);
-      render();
-      const c = counts();
-      toast("文献核验完成：通过 " + (c.passed || 0) + " / 不通过 " + (c.failed || 0)
-            + " / 待核验 " + (c.pending || 0));
+      const st = await api("/api/doc/" + docId + "/refs/verify",
+                           { method: "POST",
+                             json: refresh ? { refresh: true } : { only_pending: true } });
+      applyRun(st);
+      if (st && st.running) startPoll();
+      else await finish(st);           // 全部命中缓存：后端瞬间就返回了
     } catch (err) {
+      setBusy(false);
       const msg = "核验失败：" + ((err && err.message) || err);
       setErr(msg);
       showErr(msg);
-    } finally {
-      setBusy(false);
-      if (m && runBtn) runBtn.disabled = false;
-      // 核验很快（全部命中缓存）时提示一下，避免用户以为没生效
-      if (Date.now() - startedAt < 800) render();
     }
   }
 
-  function open() {
+  /* 页面加载 / 切换论文后调用：后端还在跑的话就把轮询接上（刷新页面不丢进度） */
+  async function sync() {
+    if (!docId || pollTimer) return;
+    let st = null;
+    try {
+      st = await api("/api/doc/" + docId + "/refs/verify/status");
+    } catch (e) { st = null; }
+    if (!st) return;
+    applyRun(st);
+    if (st.running) { startPoll(); return; }
+    if (st.finished_at && m) await refreshData();
+  }
+
+  async function open() {
     if (!docId) return;
     if (!m) build();
     setErr("");
     render();
-    if (busy) return;
-    runBtn.disabled = false;
+    if (busy) { startPoll(); return; }                // 正在核验：直接显示进度
+    let st = null;
+    try {
+      st = await api("/api/doc/" + docId + "/refs/verify/status");
+    } catch (e) { st = null; }
+    if (st) applyRun(st);
+    if (st && st.running) { startPoll(); return; }
+    setBusy(false);
+    if (st && st.error) setErr(st.error);
+    else if (st && st.finished_at) await refreshData();   // 关弹窗期间跑完了：刷新结果
+    if (m) runBtn.disabled = false;
     updateRunLabel();
   }
 
-  return { open, close, run };
+  return { open, close, run, sync };
 };

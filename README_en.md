@@ -5,6 +5,7 @@
 > AI-assisted tools: Deepseek-v4-flash / Deepseek-v4.1-flash / GPT-6-Luna + VScode copilot
 
 > For personal use — take it if you need it
+> (Suitable for individuals / research groups / small labs)
 
 ## Updates
 
@@ -72,6 +73,10 @@ timeline
              : Add reference verification dialog
              : Add drag resizing to the assisted-reading dialog
              : Fix capsule-card animations
+        12/8 : Optimize MongoDB data-storage design
+             : Configure via environment variables
+             : Agent-assisted reading becomes asynchronous
+             : Add more LLM providers
 ```
 
 <details>
@@ -114,6 +119,8 @@ timeline
 11. [26/11/28] Added the Agent communication module.
 
 12. [26/12/5] Changed the communication module transport to TLS 1.3 with hybrid key exchange; changed transfer-key storage to digest-based storage, storing hashed keys; added the reference verification dialog; added drag resizing to the assisted-reading dialog; and fixed capsule-card animations.
+
+13. [26/12/8] Optimized the MongoDB data-storage design; changed the way environment variables are configured; made agent-assisted reading asynchronous; added more LLM providers.
 
 </details>
 
@@ -326,7 +333,7 @@ Parses paper PDFs into **data that can reproduce the original layout** (text blo
 
 ## MongoDB Data Storage
 
-All paper data is stored in MongoDB (see `services/mongo_configuration/` for deployment). By default it only listens on localhost, so only apps on this machine can connect, which is more suitable for personal use.
+All paper data is stored in MongoDB (see `services/mongo_configuration/` for deployment). By default it only listens on localhost, so only apps on this machine can connect, which is more suitable for personal use or small labs.
 
 Stored content:
 
@@ -355,7 +362,8 @@ To communicate with the built-in tardigrade agent from other agent products, a s
 </table>
 
 ## LLM Settings
-The LLM settings preset OpenAI, Anthropic, deepseek, and a local mode to choose from. In practice there is no fixed base URL and any can be chosen. Only up to 3 settings can be saved.
+The LLM settings provide presets for <img src="./paper-trans-to-html/frontend/logo/provider/openai.svg"> `OpenAI`, <img src="./paper-trans-to-html/frontend/logo/provider/anthropic.svg"> `Anthropic`, <img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`, <img src="./paper-trans-to-html/frontend/logo/provider/grok.svg"> `Grok`, <img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`, <img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google`, and `local self-hosted mode`.
+> In practice there is no fixed base URL and any can be chosen; only up to 3 settings can be saved.
 
 ## Features
 

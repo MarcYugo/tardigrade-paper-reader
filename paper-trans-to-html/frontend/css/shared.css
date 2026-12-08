@@ -9,6 +9,9 @@
   /* AI 图标（四角星 sparkle）：mask + 渐变填充，颜色跟着主题变量走，比 emoji 干净 */
   --ai-1: #2f6fed; --ai-2: #8b5cf6;
   --ai-mark-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M9.5 4.4Q9.5 13 18.1 13Q9.5 13 9.5 21.6Q9.5 13 0.9 13Q9.5 13 9.5 4.4Z'/%3E%3Cpath fill='black' fill-opacity='.7' d='M19 1.6Q19 5 22.4 5Q19 5 19 8.4Q19 5 15.6 5Q19 5 19 1.6Z'/%3E%3C/svg%3E");
+  /* 品牌 logo（tardigrade3.svg 是描摹出来的灰度图，没法换 fill）：
+     白天保持原图的深灰，暗夜模式整幅反相成偏白，见 `html.dark` 里的覆盖 */
+  --logo-filter: none;
   --green: #1d9e74;
   --red: #e04b5c;
   --shadow: 0 1px 2px rgba(20, 30, 60, .06), 0 8px 24px rgba(20, 30, 60, .08);
@@ -63,6 +66,7 @@ html.dark {
   --accent: #6ea8ff;
   --accent-soft: #2b3a53;
   --ai-1: #7cb0ff; --ai-2: #b592ff;      /* 暗色下提亮，免得图标糊在枪灰底上 */
+  --logo-filter: invert(1);  /* 深灰线稿反相成亮白，跟暗底反差才够 */
   --green: #45c99b;
   --red: #ff7d8c;
   --shadow: 0 1px 2px rgba(0, 0, 0, .38), 0 10px 28px rgba(0, 0, 0, .42);
@@ -120,7 +124,10 @@ a { color: var(--accent); text-decoration: none; }
   border-bottom: 1px solid var(--line);
 }
 .brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; color: var(--ink); white-space: nowrap; }
-.brand .logo { width: 26px; height: 26px; flex: none; display: block; border-radius: 6px; object-fit: contain; }
+.brand .logo {
+  width: 26px; height: 26px; flex: none; display: block; border-radius: 6px; object-fit: contain;
+  filter: var(--logo-filter); transition: filter .2s ease;
+}
 /* ---------- 阅读页顶栏：固定两行（.topbar-2row） ----------
    ① 论文列表 + 论文名（+ 分享角标）；② 操作/设置区（按钮组 + 用户区）。
    以前全挤在一行：.top-actions 内容一多、又不收缩，标题（flex:1 min-width:0）
@@ -247,6 +254,20 @@ a { color: var(--accent); text-decoration: none; }
   background-position: 100% 0, 28.6% 0, 0 0;
 }
 
+/* ---------- 分段控件（seg） ----------
+   首页列表筛选与共享弹窗的「只读 / 可写」共用这套：轨道用 --bg-chip，选中项浮成 --card。
+   ⚠️ 必须放在 shared.css 而不是 home.css：reader.html 不加载 home.css，
+   放错位置时阅读器里的分段按钮会退回浏览器原生外观（灰底 outset 边框）。 */
+.seg { display: inline-flex; background: var(--bg-chip); border-radius: 9px; padding: 3px; gap: 2px; }
+.seg button {
+  border: 0; background: transparent; padding: 5px 12px; border-radius: 7px;
+  font: inherit; font-size: 13px; cursor: pointer; color: var(--mut);
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.seg button:hover { color: var(--ink); }
+.seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+.seg button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+
 /* ---------- 按钮 ---------- */
 .btn {
   display: inline-flex; align-items: center; gap: 6px;
@@ -273,12 +294,24 @@ a { color: var(--accent); text-decoration: none; }
 
 /* toast */
 /* 底部提示抬到两枚胶囊（页码 #pageInd / AI 小胶囊）之上：
-   胶囊底距 14px、高 --chip-h（30px），顶部在 44px；这里再留 10px 间隙 */
+   胶囊底距 14px、高 --chip-h（30px），顶部在 44px；这里再留 10px 间隙。
+   z-index 必须高于 .modal（120），否则弹窗开着时提示被遮罩盖住，
+   用户会以为按钮没反应。 */
 #toast {
-  position: fixed; left: 50%; bottom: calc(14px + var(--chip-h, 30px) + 10px);
+  position: fixed;
+  /* 横向锚点 = **页面卡片（.page）的中线**（--page-cx，layout.js::syncReadCenter 实测写入），
+     与 .pageind / AI 收起胶囊同一套：目录（左 300px）或笔记栏（右 384px）一开，
+     正文整体平移，提示条必须跟着页面走，不能死盯窗口中线（实测能差 250px+）。
+     没有页面卡片的页面（首页 / 账号页等）变量未定义，退回窗口中线 50%。 */
+  left: var(--page-cx, 50%);
+  bottom: calc(14px + var(--chip-h, 30px) + 10px);
   transform: translateX(-50%) translateY(20px);
+  /* 必须写 width: max-content：left 一旦落在页面中线（可能靠近视口右侧），
+     shrink-to-fit 只会用「视口右边界 - left」这点可用宽度，长文案会被压成窄条；
+     max-content + max-width 保证按内容撑开，超长再整体限宽换行 */
+  width: max-content; max-width: calc(100vw - 24px);
   background: #26303f; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 13px;
-  opacity: 0; pointer-events: none; transition: .25s; z-index: 100; box-shadow: 0 10px 30px rgba(0,0,0,.3);
+  opacity: 0; pointer-events: none; transition: .25s; z-index: 200; box-shadow: 0 10px 30px rgba(0,0,0,.3);
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 

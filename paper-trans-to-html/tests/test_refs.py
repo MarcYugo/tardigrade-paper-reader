@@ -509,6 +509,111 @@ class UnlimitedOcrReferenceTest(unittest.TestCase):
         self.assertEqual([entry["n"] for entry in result["entries"]], [1, 2])
         self.assertEqual([link["nums"] for link in result["links"]], [[2]])
 
+    def test_single_reference_block_with_multiple_entries_is_split(self):
+        """模型可能把整段 bibliography 放进一个 `reference` 块。"""
+        doc = {
+            "parser": "unlimited_ocr",
+            "parser_info": {"links_total": 0},
+            "pages": [{
+                "texts": [
+                    dict(_text("p0b0", "[1] First paper, 2020.\n[2] Second paper, 2021.",
+                               30), kind="reference"),
+                ],
+            }],
+        }
+
+        result = build_refs(doc)
+
+        self.assertEqual([entry["n"] for entry in result["entries"]], [1, 2])
+        self.assertTrue(result["entries"][0]["text"].startswith("[1] First paper"))
+        self.assertTrue(result["entries"][1]["text"].startswith("[2] Second paper"))
+
+    def test_table_block_after_references_is_not_swallowed(self):
+        """参考文献后面的附表是独立 `kind="table"` 块，不能并进最后一条。
+
+        实测论文：`[110] … 2025.` 后面跟着 `Params. | Model configurations | …`
+        （`_table_text()` 拼出的单元格文本）和 `Table 3. …`，整块被吞进条目。
+        """
+        doc = {
+            "parser": "unlimited_ocr",
+            "parser_info": {"links_total": 0},
+            "pages": [{
+                "texts": [
+                    dict(_text("p0b0", "[1] First paper, 2020.", 10), kind="reference"),
+                    dict(_text("p0b1", "[2] Second paper, 2021.", 30), kind="reference"),
+                    dict(_text("p1b0", "Params. | Model | Blocks | Dim. | Heads\n"
+                                        "125M | 12 | 768 | 12", 50), kind="table"),
+                    dict(_text("p1b1", "Table 3. Our basic recipe.", 60), kind="caption"),
+                    dict(_text("p1b2", "A Recipe for the Toy Example. "
+                                        "There are two architectures in our toy example.",
+                               70), kind="text"),
+                ],
+            }],
+        }
+
+        result = build_refs(doc)
+
+        self.assertEqual([entry["n"] for entry in result["entries"]], [1, 2])
+        last = result["entries"][-1]["text"]
+        self.assertNotIn("Params.", last)
+        self.assertNotIn("Table 3.", last)
+        self.assertNotIn("toy example", last)
+
+    def test_heading_fallback_stops_at_table_block(self):
+        """模型没标 `reference` 时退回标题扫描，但表格块后面不再算参考文献。"""
+        doc = {
+            "parser": "unlimited_ocr",
+            "parser_info": {"links_total": 0},
+            "pages": [{
+                "texts": [
+                    dict(_text("p0b0", "References", 5), kind="heading"),
+                    dict(_text("p0b1", "[1] First paper, 2020.", 10), kind="text"),
+                    dict(_text("p0b2", "[2] Second paper, 2021.", 20), kind="text"),
+                    dict(_text("p0b3", "Params. | Model | 125M | 12", 30), kind="table"),
+                    dict(_text("p0b4", "Appendix body text.", 40), kind="text"),
+                ],
+            }],
+        }
+
+        result = build_refs(doc)
+
+        self.assertEqual([entry["n"] for entry in result["entries"]], [1, 2])
+        self.assertNotIn("Params.", result["entries"][-1]["text"])
+        self.assertNotIn("Appendix", result["entries"][-1]["text"])
+
+    def test_unlabeled_author_year_blocks_are_split_per_block(self):
+        """无标签的作者-年份书目（ACL/arXiv 模板：一条一块、整块齐左边缘）不能并成一条。
+
+        实测 doc 3dceaddc…（19 页、37 个 `ref_text` 块、无编号也无
+        `[Author, Year]` 标签、所有块 x 都是 60.0）修复前 entries=1，
+        卡片里是一大坨拼接文本，正文 40+ 处引用只有 7 处映射得上。
+        """
+        entries = [
+            "Artificial Analysis Team. Long Context Reasoning Benchmark, 2025.",
+            "Victor Barres, Honghua Dong, and Karthik Narasimhan. "
+            "Dual-Control Bench, 2025.",
+            "Mark Chen, Jerry Tworek, and Jared Kaplan. Evaluating LLMs, 2021.",
+            "Peter Clark, Isaac Cowhey, and Oyvind Tafjord. ARC Challenge, 2018.",
+        ]
+        doc = {
+            "parser": "unlimited_ocr",
+            "parser_info": {"links_total": 0},
+            "pages": [{
+                "texts": [
+                    _text("p0b0", "See (Barres et al., 2025).", 5),
+                    *[dict(_text(f"p0b{i + 1}", t, 20 + i * 20), kind="reference")
+                      for i, t in enumerate(entries)],
+                ],
+            }],
+        }
+
+        result = build_refs(doc)
+
+        self.assertEqual(len(result["entries"]), 4)
+        self.assertTrue(result["entries"][1]["text"].startswith("Victor Barres"))
+        self.assertEqual(result["links"][0]["refs"], [1])
+
+
 
 if __name__ == "__main__":
     unittest.main()
