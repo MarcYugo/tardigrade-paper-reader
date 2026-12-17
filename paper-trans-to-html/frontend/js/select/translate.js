@@ -120,10 +120,12 @@ window.R2Trans = function (env) {
     if (doLayout !== false) env.relayoutAll();
   }
   // 展开区(译文/笔记)的显隐：任一卡片可见就展开 .exp
+  // 图片笔记宿主没有 tsec / stbox，缺省按 hidden 处理
   function syncExp(item) {
     if (!item || !item.exp) return;
+    const hasBox = x => !!(x && !x.hidden);
     item.exp.classList.toggle("open",
-      !item.tsec.hidden || !item.stbox.hidden || !item.nbox.hidden);
+      hasBox(item.tsec) || hasBox(item.stbox) || hasBox(item.nbox));
   }
   $("chkShowZh").addEventListener("change", e => {
     env.showZhOn = e.target.checked;

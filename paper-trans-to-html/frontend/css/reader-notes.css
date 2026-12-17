@@ -80,6 +80,11 @@
   font-size: 1em; line-height: 1.65; color: var(--nt-ink); white-space: pre-wrap;
   overflow-wrap: anywhere; font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
 }
+/* 笔记正文渲染 Markdown（.md，样式沿用 reader-panels.css 里的 .md 规则）：
+   .exp .nbody 的特异性比 .md 高，这里显式把 pre-wrap 换回 normal（换行由 <br>/块元素表达） */
+.exp .nbody.md { white-space: normal; }
+.exp .nbody.md > *:first-child { margin-top: 0; }
+.exp .nbody.md > *:last-child { margin-bottom: 0; }
 .exp .ntext {
   width: 100%; min-height: 62px; border: 1px solid var(--nt-line); border-radius: 6px;
   padding: 7px 8px; margin: 0; font-size: 1em; line-height: 1.6; font-family: inherit;
@@ -225,4 +230,52 @@ html.ai-switching .pageind { transition: left .34s cubic-bezier(.33, 0, .2, 1); 
    这里给同一套外观补一份选择器（高亮 `.hl` 的底色是 JS 复制的内联 background，无需管）。 */
 .blk .ln .katex-inline { border-radius: 3px; }
 .blk .ln .katex-inline.hasnote { box-shadow: inset 0 -2px 0 0 rgba(224, 60, 80, .85); }
+/* 行内公式自己的笔记：默认 50% 酒红虚线，鼠标悬停公式或对应笔记卡时变不透明 */
+.blk .ln .katex-inline.hasnote.hasnote-math {
+  box-shadow: none;
+  border-bottom: 2px dashed rgba(168, 50, 79, .5);
+}
+.blk .ln .katex-inline.hasnote.hasnote-math:hover,
+.blk .ln .katex-inline.hasnote.hasnote-math.note-hover {
+  box-shadow: none;
+  border-bottom-color: rgb(168, 50, 79);
+}
+
+/* ---------- 图片 / 公式也能写笔记：选中与「已有笔记」标记 ---------- */
+.img { cursor: pointer; }
+.img:hover { outline: 1px dashed var(--line-hover); outline-offset: 2px; }
+.img.obj-sel,
+.blk .mathbox.obj-sel,
+.ultable.obj-sel,
+.sytable.obj-sel,
+.lctable.obj-sel {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* 已有笔记的标注框：默认 50% 透明度酒红虚线；鼠标悬停在对象本身或对应笔记卡上时变不透明 */
+.img.obj-hasnote { outline: 2px dashed rgba(168, 50, 79, .5); outline-offset: 2px; border-radius: 4px; }
+.blk.obj-hasnote .mathbox { outline: 2px dashed rgba(168, 50, 79, .5); outline-offset: 2px; border-radius: 3px; }
+.blk.obj-hasnote .ultable,
+.blk.obj-hasnote .sytable,
+.blk.obj-hasnote .lctable { outline: 2px dashed rgba(168, 50, 79, .5); outline-offset: 2px; border-radius: 3px; }
+.fbox.hasnote { outline: 2px dashed rgba(168, 50, 79, .5); outline-offset: 2px; border-radius: 3px; }
+.img.obj-hasnote:hover,
+.img.obj-hasnote.note-hover,
+.img.obj-hasnote:has(.ncard:hover) { outline-color: rgb(168, 50, 79); }
+.blk.obj-hasnote .mathbox:hover,
+.blk.obj-hasnote .mathbox.note-hover,
+.blk.obj-hasnote.note-hover .mathbox,
+.blk.obj-hasnote:has(.ncard:hover) .mathbox { outline-color: rgb(168, 50, 79); }
+.blk.obj-hasnote .ultable:hover,
+.blk.obj-hasnote .ultable.note-hover,
+.blk.obj-hasnote:has(.ncard:hover) .ultable,
+.blk.obj-hasnote .sytable:hover,
+.blk.obj-hasnote .sytable.note-hover,
+.blk.obj-hasnote:has(.ncard:hover) .sytable,
+.blk.obj-hasnote .lctable:hover,
+.blk.obj-hasnote .lctable.note-hover,
+.blk.obj-hasnote:has(.ncard:hover) .lctable { outline-color: rgb(168, 50, 79); }
+.fbox.hasnote:hover,
+.fbox.hasnote.note-hover { outline-color: rgb(168, 50, 79); }
 

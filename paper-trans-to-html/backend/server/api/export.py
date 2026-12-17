@@ -9,14 +9,14 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from ...agents.llm import LlmUnavailable
-from ...agents.skills.note_out_image import run_note_out_image_agent
+from ...agents.skills.note_out_image import run_note_out_image_agent_async
 from ...notes_out import (export_filename as note_out_filename,
-                          export_paper as build_note_out_export,
+                          export_paper_async as export_paper,
                           render_image as render_note_out_image,
                           to_json as note_out_json)
 from .. import runtime
 from ..deps import doc_access, require_user
-from ..factories import llm_for
+from ..factories import llm_for_async
 from .settings import scholar_agent_config
 
 
@@ -61,15 +61,15 @@ async def api_note_out(request: Request, doc_id: str, download: bool = False,
     anno = runtime.store.get_annotations(doc_id)
     llm = None
     if mode == "agent":
-        llm = llm_for(user["username"])
+        llm = llm_for_async(user["username"])
         try:
             # 先把「没配 LLM」这类问题变成 503，而不是等工具循环里才报错
             llm.validate_chat([{"role": "user", "content": "导出笔记"}])
         except LlmUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
     try:
-        export = await run_in_threadpool(
-            build_note_out_export, doc=doc, rec=rec, anno=anno, mode=mode,
+        export = await export_paper(
+            doc=doc, rec=rec, anno=anno, mode=mode,
             llm=llm, username=user["username"],
             instructions=str(payload.get("instructions") or ""),
             scholar=scholar_agent_config(
@@ -89,8 +89,8 @@ async def api_note_out(request: Request, doc_id: str, download: bool = False,
     if fmt == "image":
         try:
             if mode == "agent":
-                data = await run_in_threadpool(
-                    run_note_out_image_agent, llm, export=export,
+                data = await run_note_out_image_agent_async(
+                    llm, export=export,
                     instructions=str(payload.get("instructions") or ""),
                     theme=theme,
                     # 沙盒地址按账号取：没配过就用环境变量 / 内置默认，行为不变

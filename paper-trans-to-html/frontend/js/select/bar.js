@@ -83,36 +83,71 @@ window.R2Bar = function (env) {
   // 换选中句子时用默认的 false，顺手收起调色盘。
   function placeBar(keepMenu) {
     if (!env.sel) return;
+    const target = env.sel.target;
     const anchor = env.selAnchor();
-    if (!anchor) return;
+    const formula = env.sel.formulaBox && env.sel.formulaBox.isConnected ? env.sel.formulaBox : null;
+    const ft = env.sel.formulaTarget;
+    let el = null;
+    if (target && target.el && target.el.isConnected) el = target.el;
+    else if (formula) el = formula;
+    else if (ft && ft.el && ft.el.isConnected) el = ft.el;
+    else if (anchor && anchor.item && anchor.item.el) el = anchor.item.el;
+    if (!el) return;
     fbar.hidden = false;
     if (!keepMenu) hideHmenu();
-    const formula = env.sel.formulaBox && env.sel.formulaBox.isConnected ? env.sel.formulaBox : null;
-    const r = formula ? formula.getBoundingClientRect() : anchor.item.el.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
     let top = r.top - 48;
     if (top < 60) top = r.bottom + 8;
     fbar.style.top = Math.max(60, top) + "px";
     fbar.style.left = clamp(r.left, 8, Math.max(8, env.vpW() - fbar.offsetWidth - 8)) + "px";
   }
-  // 工具条只放操作按钮（翻译/标注/笔记/复制/关闭）——
+  // 工具条只放操作按钮（翻译/标注/笔记/公式笔记/复制/关闭）——
   // 原来最左侧那个显示选中内容的预览（#fbT）已去掉，不再回填。
   function updateBar() {
-    const bt = $("fbTrans");
+    const bt = $("fbTrans"), nb = $("fbNote"), fn = $("fbFNote");
+    const bh = $("fbHl"), bc = $("fbCopy"), bch = $("fbChat");
     if (!env.sel) return;
+    const target = env.sel.target;
+    if (target) {
+      // 对象选择（图片 / 整块公式）：保留「笔记」、「加入会话」（公式还可以复制 LaTeX）与关闭
+      if (bt) bt.hidden = true;
+      if (bh) bh.hidden = true;
+      if (fn) fn.hidden = true;
+      if (bc) bc.hidden = target.kind !== "formula";
+      if (bch) bch.hidden = false;
+      if (nb) {
+        nb.hidden = false;
+        nb.textContent = env.noteOf(target.key) ? "改笔记" : "笔记";
+      }
+      const seps = fbar.querySelectorAll(".sep");
+      seps.forEach((s, i) => { s.hidden = i !== seps.length - 1; });
+      return;
+    }
+    if (bt) bt.hidden = false;
+    if (bh) bh.hidden = false;
+    if (bc) bc.hidden = false;
+    if (bch) bch.hidden = false;
+    if (nb) nb.hidden = false;
+    fbar.querySelectorAll(".sep").forEach(s => { s.hidden = false; });
     const anchor = env.selAnchor();
     const n = env.selCount();
     const blocks = env.selItems();
     if (n > 1) {
       bt.textContent = env.selTransList.some(t => t.key === selFragKey())
         ? "收起所选句译文" : "翻译所选句子";
-    } else {
+    } else if (blocks.length) {
       const id = blocks[0].id;
       if (env.noZh.has(id)) bt.textContent = "本段无译文";
       else if (env.zh[id]) bt.textContent = isTransOpen(id) ? "收起本段译文" : "显示本段译文";
       else bt.textContent = "译本段";
     }
-    const nb = $("fbNote");
-    if (nb) nb.textContent = env.noteOf(env.sentKey(anchor.item, anchor.si)) ? "改笔记" : "笔记";
+    if (nb) nb.textContent = anchor ? (env.noteOf(env.sentKey(anchor.item, anchor.si)) ? "改笔记" : "笔记") : "笔记";
+    // 点击的是公式（行内公式 / 页面公式框）：多出一个「公式笔记」入口（与句子笔记互不干扰）
+    const ft = env.sel.formulaTarget;
+    if (fn) {
+      fn.hidden = !ft;
+      if (ft) fn.textContent = env.noteOf(ft.key) ? "改公式笔记" : "公式笔记";
+    }
   }
   function isTransOpen(id) {
     const it = env.findItem(id);
@@ -139,9 +174,15 @@ window.R2Bar = function (env) {
     } else if (a === "trans") {
       if (env.selCount() > 1) translateSelected();
       else env.onTranslateClick(env.selItems()[0].id);
+    } else if (a === "chat") {
+      const items = selChatContexts();
+      if (!items.length) { toast("所选内容没有可加入会话的文本"); return; }
+      const ok = typeof env.addAiContext === "function" ? env.addAiContext(items) : false;
+      if (ok !== false) env.clearSelection();   // 加入后主动关闭浮动工具条
     }
     else if (a === "hl") toggleHmenu();
     else if (a === "note") env.openNoteEditor(true);
+    else if (a === "fnote") env.openFormulaNoteEditor(true);
     else if (a === "hlclear") { setHighlight(null); hideHmenu(); }
   });
 
@@ -165,6 +206,54 @@ window.R2Bar = function (env) {
     const b = env.sentRange(g.item, g.siTo).b;
     // 与点「复制」拿到的一致：公式保留成 `$latex$`，空白压成单空格
     return env.copyRangeText(g.item, a, b);
+  }
+
+  /* 把当前选中的句子 / 公式整理成「加入会话」要用的上下文项：
+     每条 = { kind: "text"|"formula", label, text }；
+     同一块内连续选中的句子合成一条，跨块则各一条。 */
+  function selChatContexts() {
+    const out = [];
+    if (!env.sel) return out;
+    const target = env.sel.target;
+    if (target) {
+      if (target.kind === "formula") {
+        const tex = String(target.latex || "").trim();
+        if (tex) out.push({ kind: "formula", label: "公式 " + tex.replace(/\s+/g, " ").slice(0, 26), text: "$" + tex + "$" });
+      } else if (target.kind === "img") {
+        const it = target.item || {};
+        const pageNo = (typeof target.pi === "number" && target.pi >= 0) ? target.pi + 1 : 0;
+        const cls = String(it.imgClass || "").trim();
+        const file = String(it.file || "").trim();
+        const label = (cls || "图片") + (pageNo ? " · 第 " + pageNo + " 页" : "");
+        const text = "图片" + (pageNo ? "（第 " + pageNo + " 页" : "（")
+          + (cls ? " · " + cls : "") + (file ? " · " + file : "") + "）";
+        out.push({ kind: "image", label, text });
+      } else if (target.kind === "table") {
+        const it = target.item || {};
+        const pageNo = (typeof target.pi === "number" && target.pi >= 0) ? target.pi + 1 : 0;
+        const raw = String(it.text || "").trim();
+        const label = "表格" + (pageNo ? " · 第 " + pageNo + " 页" : "");
+        const body = raw.length > 1500 ? raw.slice(0, 1500) + "…" : raw;
+        const text = (pageNo ? "表格（第 " + pageNo + " 页）：\n" : "表格：\n") + (body || "（空表格）");
+        out.push({ kind: "table", label, text });
+      }
+      return out;
+    }
+    const formula = env.sel.formulaBox;
+    const formulaOnly = formula && !formula.matches(".mathbox.inline") &&
+      formula.dataset.cls !== "InlineFormula";
+    if (formulaOnly) {
+      const mathItem = formula.closest(".blk") ? env.findItem(formula.closest(".blk").dataset.id) : null;
+      const tex = String(formula.dataset.latex || env.mathTexOf(mathItem) || "").trim();
+      if (tex) out.push({ kind: "formula", label: "公式 " + tex.replace(/\s+/g, " ").slice(0, 26), text: "$" + tex + "$" });
+      return out;
+    }
+    for (const g of selGroups()) {
+      const text = selFragText(g).trim();
+      if (!text) continue;
+      out.push({ kind: "text", label: text.replace(/\s+/g, " ").slice(0, 28), text });
+    }
+    return out;
   }
 
   async function translateSelected() {

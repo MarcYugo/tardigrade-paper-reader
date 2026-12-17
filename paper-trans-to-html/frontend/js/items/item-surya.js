@@ -199,7 +199,7 @@ window.R2ItemSurya = function (env) {
       if (!ok) continue;                       // 保底：原字形仍在（没被删）
       const first = spans[0];
       // 高亮/选中/笔记下划线是加在 span 上的：跟着公式一起搬到 KaTeX 宿主上
-      for (const cls of ["hl", "hasnote", "sel"])
+      for (const cls of ["hl", "hasnote", "hasnote-math", "sel"])
         if (first.classList.contains(cls)) host.classList.add(cls);
       if (first.dataset.hl) host.dataset.hl = first.dataset.hl;
       for (const st of ["background", "color", "textShadow"])

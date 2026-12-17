@@ -75,6 +75,12 @@ _RE_SECTION_END = re.compile(
 _RE_NUMBER_START = re.compile(r"^\s*(?:\[(\d{1,3})\]|\((\d{1,3})\)|(\d{1,3})\s*[.)])\s*")
 # 正文里的编号式引用令牌：`[12]` / `[3, 5]` / `[10–12]`
 _RE_CITE_TOKEN = re.compile(r"\[\s*([\d\s,;，、\-–—]{1,40}?)\s*\]")
+# 正文里的上标引用令牌：unlimited_ocr 把上标引用原样输出成 `^{1,2}` / `^{4-8}`
+# / `^{[28]}` / `^{5,6,7,\dagger}`；内容合法性由 `_sup_cite_nums()` 校验。
+_RE_SUP_MARKUP = re.compile(r"\^\{([^{}\n]{1,40}?)\}")
+# 紧贴在字母/数字/公式后的 `^` 是数学指数（`x^{2}` / `\mathbb{R}^{2}`），不是引用。
+_SUP_BAD_PREV = set(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_\\)]}")
 # 作者-年份式引用令牌：`(Smith et al., 2020)`；**允许跨行** —— PDF 会把长引用
 # 折行（`(Wang et al., 2025; Jolicoeur-Martineau, 2025; Movahedi\net al., 2026)`），
 # 不允许换行的话这种引用一条都标不出来（实测本文 70 条里 21 条是跨行的）。
@@ -471,6 +477,48 @@ def _expand_nums(inner: str) -> set:
     return nums
 
 
+def _sup_cite_nums(inner: str):
+    """上标内容 → 引用编号集合；不是引用形态时返回 None。
+
+    允许纯数字列表 / 范围 / 方括号，以及常见上标标记（`*`、`\\dagger`、`†` 等）：
+    `1,2` / `4-8` / `[28]` / `1,2,3,*` / `5,6,7,\\dagger` 都能识别；
+    `\\varphi^1`、`(j)`、`N+1`、`-1` 这类数学/脚注内容返回 None。
+    """
+    s = str(inner or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"\\dagger|\\ast|\\star|[*†‡]", "", s)
+    s = s.replace("[", "").replace("]", "").strip()
+    if not s or not re.search(r"\d", s) or s.startswith(("-", "–", "—")):
+        return None
+    if not re.fullmatch(r"[\d\s,;，、\-–—]+", s):
+        return None
+    return _expand_nums(s) or None
+
+
+def _overlaps_math(t: dict, start: int, end: int, *,
+                   allow_exact: bool = False) -> bool:
+    """区间是否落在块的 math 区间内；`allow_exact=True` 时完全重合的区间放行。
+
+    unlimited_ocr 把上标引用本身也记成 math 区间（`a..b` 恰好等于令牌），
+    所以上标扫描要放行“完全重合”的那一个；普通公式里的 `[0,1]` / `x^{2}`
+    则与 math 区间不重合或只是部分包含，必须跳过以免误判成引用。
+    """
+    for m in (t.get("math") or []):
+        if not isinstance(m, dict):
+            continue
+        try:
+            a, b = int(m.get("a")), int(m.get("b"))
+        except (TypeError, ValueError):
+            continue
+        if not (b > a and a < end and b > start):
+            continue
+        if allow_exact and a == start and b == end:
+            continue
+        return True
+    return False
+
+
 # hyperref 的目标点（`to`）通常落在条目**行顶以上**几个 pt（实测 Nature 排版 4~5pt，
 # 见 doc 13573b44…：`to`=500.91 而条目行 bbox 顶=506.0），所以“落在条目上”的
 # 纵向容差要按行高放宽，不能只给 3pt。
@@ -761,6 +809,9 @@ def _map_numeric_citations(pages, ocr_style, entries, by_block):
                 continue
             canon = _canonical(t, ocr_style)
             for match in _RE_CITE_TOKEN.finditer(canon):
+                # 公式区间里的 `[0,1]` / `[-1,1]` 不是文献引用
+                if _overlaps_math(t, match.start(), match.end()):
+                    continue
                 nums = sorted(n for n in _expand_nums(match.group(1))
                               if n in num2entry)
                 if not nums:
@@ -771,6 +822,52 @@ def _map_numeric_citations(pages, ocr_style, entries, by_block):
                     "page": pi, "block": bid, "start": match.start(),
                     "end": match.end(), "token": match.group(0),
                     "refs": refs, "nums": nums,
+                }
+    return sorted(merged.values(),
+                  key=lambda r: (r["page"], r["block"], r["start"]))
+
+
+def _map_superscript_citations(pages, ocr_style, entries, skip_blocks: set):
+    """扫描正文的上标引用（`^{1,2}` / `^{4-8}` 等），映射到编号条目。
+
+    unlimited_ocr 的正文引用常是上标数字（OCR 输出保留成 `^{1,2}` 这样的
+    字面写法，并同时标进 `math` 区间）。这些令牌不属于 `[n]` / 作者-年份，
+    需要单独扫描；普通数学指数（`x^{2}`、`\\mathbb{R}^{2}`）通过上下文 +
+    math 区间校验排除。
+    """
+    num2entry: dict[int, int] = {}
+    for entry in entries:
+        n = entry.get("n")
+        if n is not None and n not in num2entry:
+            num2entry[n] = entry["i"]
+    if not num2entry:
+        return []
+
+    merged = {}
+    for pi, pg in enumerate(pages):
+        for t in pg.get("texts") or []:
+            bid = str(t.get("id") or "")
+            if not bid or bid in skip_blocks:
+                continue
+            canon = _canonical(t, ocr_style)
+            for match in _RE_SUP_MARKUP.finditer(canon):
+                start, end = match.span()
+                if start > 0 and canon[start - 1] in _SUP_BAD_PREV:
+                    continue
+                if _overlaps_math(t, start, end, allow_exact=True):
+                    continue
+                nums = _sup_cite_nums(match.group(1))
+                if not nums:
+                    continue
+                hit = sorted(n for n in nums if n in num2entry)
+                if not hit:
+                    continue
+                refs = sorted({num2entry[n] for n in hit},
+                              key=lambda i: (entries[i].get("n") or 0, i))
+                merged[(bid, start, end)] = {
+                    "page": pi, "block": bid, "start": start,
+                    "end": end, "token": match.group(0),
+                    "refs": refs, "nums": hit,
                 }
     return sorted(merged.values(),
                   key=lambda r: (r["page"], r["block"], r["start"]))

@@ -93,11 +93,19 @@ window.R2Text = function () {
 
   /* ================= 句子 key / 复制文本 ================= */
   function sentKey(item, si) { return item.id + "#" + si; }
-  /* 句子 key("p0b3#1") → { id: "p0b3", si: 1 }；不是句子 key 时 si = -1 */
+  /* key 格式：
+       · 句子笔记    "p0b3#1"     → { id:"p0b3", si:1,  sub:"" }
+       · 行内公式笔记 "p0b3#m2"    → { id:"p0b3", si:-1, sub:"m2" }（m2 = inlineMath[2]）
+       · 整块公式笔记 "p0b3"       → { id:"p0b3", si:-1, sub:"" }
+       · 图片/页面公式笔记以 "@img:" / "@fb:" 开头，id 就是整个 key（见 reader2.js::noteHostOf）
+     ⚠️ 不能用 parseInt(suffix)||0：那样 "p0b3#m2" 会被误判成第 0 句，句笔记与公式笔记串在一起。 */
   function keyParts(key) {
     const k = String(key || "");
     const p = k.lastIndexOf("#");
-    return p > 0 ? { id: k.slice(0, p), si: parseInt(k.slice(p + 1), 10) || 0 } : { id: k, si: -1 };
+    if (p <= 0) return { id: k, si: -1, sub: "" };
+    const suffix = k.slice(p + 1);
+    if (/^\d+$/.test(suffix)) return { id: k.slice(0, p), si: parseInt(suffix, 10), sub: "" };
+    return { id: k.slice(0, p), si: -1, sub: suffix };
   }
   /* 字符区间 → **可复制 / 可翻译**的文本：公式占位换成 `$latex$`，空白压成单空格。
      公式与文字的位置关系由 attachFormulaBoxes 从解析侧 `copy[]` 区间建立

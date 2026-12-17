@@ -237,7 +237,7 @@ window.R2Layout = function (env) {
        其余页的版式坐标一动没动 —— 没必要挨页重量。 */
     for (let pi = 0; pi < env.pages.length; pi++) {
       const pg = env.pages[pi];
-      if (!pg || !(pg.items || []).some(it => it.kind === "blk" && it.nbox && !it.nbox.hidden)) continue;
+      if (!pg || !(pg.items || []).some(it => it.nbox && !it.nbox.hidden)) continue;
       relayoutPage(pi);
     }
     const tween = shiftTween(shift0);         // 新位移已经写好 → 返回的 tween 先把它们摆回旧值
@@ -388,15 +388,34 @@ window.R2Layout = function (env) {
       ? (env.noteLeft - it.x - (it.ulXShift || 0)) + "px" : "";
     if (!side) box.style.top = "";
   }
-  // 右侧笔记卡：先按“句子首行”定高，再自上而下依次避让；返回最底部(页面坐标)
+  // 右侧笔记卡：先按“各宿主锚点”定高，再自上而下依次避让；返回最底部(页面坐标)
   function layoutSideNotes(items) {
-    const boxes = items.filter(it => it.kind === "blk" && it.nbox && !it.nbox.hidden);
+    const boxes = items.filter(it => it.nbox && !it.nbox.hidden);
     for (const it of boxes) {
       const first = env.notesOfBlock(it)[0];
-      const si = first ? env.keyParts(first.block_id).si : 0;
-      const ld = it.linesData[env.lineOfChar(it, env.sentRange(it, si).a)] || it.linesData[0];
-      it.noteDy = ld ? ld.dy : 0;                    // 句子首行相对块顶的偏移
-      it.noteY = it.y + it.noteDy + (it.syShift || 0) + (it.ulShift || 0) + (it.shift || 0);  // 目标页面 y（含内容避让 + 译文顶开）
+      let noteDy = 0;                                // 锚点相对块顶的偏移
+      if (first && it.linesData && it.linesData.length) {
+        const p = env.keyParts(first.block_id);
+        let idx = 0;
+        if (p.si >= 0 && it.sents && it.sents[p.si]) {
+          idx = env.sentRange(it, p.si).a;
+        } else if (String(first.block_id).startsWith("@fb:")) {
+          const fb = (it.formulaBoxes || []).find(b => b._noteKey === first.block_id);
+          const ref = fb && fb._selectRef;
+          if (ref && ref.item === it && ref.si >= 0 && it.sents && it.sents[ref.si])
+            idx = env.sentRange(it, ref.si).a;
+        } else {
+          const m = /^m(\d+)$/.exec(p.sub || "");
+          if (m && it.inlineMath) {
+            const f = it.inlineMath[parseInt(m[1], 10)];
+            if (f) idx = f.a;
+          }
+        }
+        const ld = it.linesData[env.lineOfChar(it, idx)] || it.linesData[0];
+        noteDy = ld ? ld.dy : 0;
+      }
+      it.noteDy = noteDy;
+      it.noteY = it.y + noteDy + (it.syShift || 0) + (it.ulShift || 0) + (it.shift || 0);  // 目标页面 y（含内容避让 + 译文顶开）
     }
     boxes.sort((a, b) => a.noteY - b.noteY);
     let cursor = -Infinity;
@@ -419,7 +438,7 @@ window.R2Layout = function (env) {
     if (!pg) return;
     const items = pg.items;
 
-    for (const it of items) if (it.kind === "blk") applyNoteSide(it);
+    for (const it of items) if (it.nbox) applyNoteSide(it);
 
     /* 卡片宽度默认 = **所在栏的宽度**（不是块的宽度）。
        块常常只是同一行被公式切开的一小段，按块宽出卡就会一行宽一行窄。
@@ -430,6 +449,22 @@ window.R2Layout = function (env) {
        先定宽再量高：宽度会改变换行行数，量高必须用最终宽度。 */
     const cols = pageColumns(items);
     for (const it of items) {
+      if (it.kind === "img" && it.exp) {
+        // 图片的笔记卡片：优先跟所在栏等宽（与正文卡对齐）；比栏还宽就用自己的范围
+        const col = it.col = columnOf(it, cols);
+        if (col && it.w <= col.w + 4) {
+          it.cardX = col.x;
+          it.cardW = col.w;
+          it.exp.style.left = (col.x - it.x - (it.ulXShift || 0)).toFixed(1) + "px";
+          it.exp.style.width = col.w.toFixed(1) + "px";
+        } else {
+          it.cardX = it.x + (it.ulXShift || 0);
+          it.cardW = it.w;
+          it.exp.style.left = "0px";
+          it.exp.style.width = Math.max(1, it.w).toFixed(1) + "px";
+        }
+        continue;
+      }
       if (it.kind !== "blk") continue;
       const col = it.col = columnOf(it, cols);
       const ownW = !!(col && it.w > 0 && it.w < col.w - 8 && visualLineCount(it) > 1);
@@ -452,9 +487,11 @@ window.R2Layout = function (env) {
 
     for (const it of items) {
       it.expH = 0; it.expW = 0;
-      if (it.kind !== "blk" || !it.exp.classList.contains("open")) continue;
-      const inlineNotes = !env.noteSide && !it.nbox.hidden;   // 右侧模式下笔记不占版面
-      if (it.tsec.hidden && it.stbox.hidden && !inlineNotes) continue;
+      if (!it.exp || !it.exp.classList.contains("open")) continue;
+      const inlineNotes = !env.noteSide && !!(it.nbox && !it.nbox.hidden);   // 右侧模式下笔记不占版面
+      const tHidden = !it.tsec || it.tsec.hidden;
+      const sHidden = !it.stbox || it.stbox.hidden;
+      if (tHidden && sHidden && !inlineNotes) continue;
       it.expH = it.exp.offsetHeight;
       it.expW = Math.max(it.cardW || it.w, inlineNotes ? it.nbox.offsetWidth : 0);
     }
@@ -530,7 +567,7 @@ window.R2Layout = function (env) {
       //     用实际相交判定而非块顶相对宿主块顶的位置，避免已避让下移的块仍压住卡片。
       //     cardTop 每轮重算：本规则里会改宿主的 shift（让位分支），矩形跟着动。
       for (const o of items) {
-        if (o.kind !== "blk" || !o.expH) continue;
+        if (!o.expH) continue;
         for (const it of items) {
           if (it === o) continue;
           if (!cardHits(o, it)) continue;
@@ -554,12 +591,12 @@ window.R2Layout = function (env) {
       //     两张卡矩形纵向相交时，把**阅读顺序靠后**的那张整体往下推。
       for (let oi = 0; oi < items.length; oi++) {
         const o = items[oi];
-        if (o.kind !== "blk" || !o.expH) continue;
+        if (!o.expH) continue;
         const oTop = layoutY(o) + o.contentH + (o.shift || 0);
         const oBottom = oTop + o.expH + CARD_GAP;
         for (let ii = oi + 1; ii < items.length; ii++) {
           const it = items[ii];
-          if (it.kind !== "blk" || !it.expH) continue;
+          if (!it.expH) continue;
           if (!cardHits(o, it)) continue;
           const itTop = layoutY(it) + it.contentH + (it.shift || 0);
           if (itTop + it.expH <= oTop + 0.5 || itTop >= oBottom - 0.5) continue;

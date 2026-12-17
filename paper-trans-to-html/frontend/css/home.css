@@ -44,3 +44,165 @@
 .card .actions { display: flex; gap: 8px; margin-top: 2px; }
 .empty { text-align: center; color: var(--mut); padding: 40px 0; }
 
+/* ============================================================
+   iOS 风格文件夹（拖拽打包）
+   .folder-tile          桌面上的半透明文件夹（内部 6 格迷你卡片预览）
+   .folder-bg/.folder-panel  点开后铺满窗口的毛玻璃层
+   拖拽态：.dragging / .drop-target / .drop-over / .drag-ghost
+   ============================================================ */
+#cards .card[draggable="true"],
+#cards .folder-tile { cursor: grab; }
+#cards .card[draggable="true"]:active { cursor: grabbing; }
+
+.folder-tile {
+  position: relative;
+  min-height: 158px;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px;
+  background: rgba(255, 255, 255, .52);
+  border: 1px solid rgba(255, 255, 255, .75);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+  cursor: grab;
+  user-select: none;
+  transition: transform .15s, box-shadow .15s, border-color .15s, background .15s;
+}
+html.dark .folder-tile {
+  background: rgba(255, 255, 255, .07);
+  border-color: rgba(255, 255, 255, .13);
+}
+.folder-tile:hover { transform: translateY(-2px); }
+.folder-tile:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+.folder-tile.drop-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+  transform: translateY(-2px) scale(1.015);
+}
+.ft-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ft-ico { flex: none; font-size: 13px; }
+.ft-name {
+  flex: 1; min-width: 0;
+  font-size: 13.5px; font-weight: 600; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ft-count {
+  flex: none; font-size: 11.5px; color: var(--mut);
+  background: var(--bg-chip); border-radius: 20px; padding: 1px 7px;
+}
+.folder-mini {
+  flex: 1; display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(46px, 62px);
+  gap: 6px; align-content: center;
+}
+.mini-card {
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 44px; padding: 5px 6px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .78);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+html.dark .mini-card {
+  background: rgba(255, 255, 255, .09);
+  border-color: rgba(255, 255, 255, .1);
+}
+.mc-title {
+  font-size: 9px; line-height: 1.3; color: var(--ink);
+  overflow: hidden; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.mc-bar { margin-top: auto; height: 3px; border-radius: 2px; background: var(--bg-chip); overflow: hidden; }
+.mc-bar i { display: block; height: 100%; background: var(--accent); }
+.mini-more {
+  align-items: center; justify-content: center;
+  font-size: 12px; color: var(--mut);
+  border-style: dashed;
+}
+.folder-empty {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 14px 8px;
+  font-size: 12px; line-height: 1.6; color: var(--mut);
+  border: 1px dashed var(--line-strong); border-radius: 10px;
+}
+
+/* 拖动中 */
+.card.dragging, .folder-tile.dragging { opacity: .4; }
+.card.drop-target {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+body.pr-dragging, body.pr-dragging * { cursor: grabbing !important; }
+.drag-ghost {
+  position: fixed; top: -1000px; left: -1000px;
+  max-width: 260px; padding: 8px 12px;
+  border-radius: 10px; background: var(--accent); color: #fff;
+  font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: var(--shadow); z-index: 999;
+}
+
+/* 展开的文件夹（毛玻璃） */
+.folder-bg {
+  position: fixed; inset: 0; z-index: 70;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  background: rgba(12, 18, 30, .34);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  backdrop-filter: blur(16px) saturate(120%);
+  animation: folderBgIn .18s ease-out;
+}
+.folder-bg[hidden] { display: none; }
+@keyframes folderBgIn { from { opacity: 0; } }
+body.folder-open { overflow: hidden; }
+.folder-panel {
+  display: flex; flex-direction: column; gap: 10px;
+  width: min(980px, 92vw); max-height: 86vh;
+  overflow: auto;
+  padding: 16px 18px 18px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, .66);
+  border: 1px solid rgba(255, 255, 255, .7);
+  box-shadow: 0 26px 80px rgba(8, 14, 28, .38);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  backdrop-filter: blur(26px) saturate(170%);
+  animation: folderPanelIn .24s cubic-bezier(.2, .9, .3, 1);
+}
+html.dark .folder-panel {
+  background: rgba(34, 39, 48, .66);
+  border-color: rgba(255, 255, 255, .1);
+}
+@keyframes folderPanelIn { from { opacity: 0; transform: scale(.84); } }
+.fp-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fp-ico { font-size: 18px; }
+.folder-name {
+  font: inherit; font-size: 16.5px; font-weight: 600; color: var(--ink);
+  background: transparent; border: 1px solid transparent; border-radius: 9px;
+  padding: 4px 8px; min-width: 90px; max-width: 46vw;
+}
+.folder-name:hover { border-color: var(--line); }
+.folder-name:focus {
+  outline: none; border-color: var(--accent);
+  background: var(--field-bg); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.fp-count { font-size: 12.5px; color: var(--mut); }
+.fp-acts { margin-left: auto; display: flex; gap: 8px; }
+.fp-hint { font-size: 12.5px; color: var(--mut); }
+.folder-cards { gap: 12px; }
+.folder-cards .card { cursor: grab; }
+.fp-outzone {
+  display: none;
+  margin-top: 4px; padding: 14px;
+  border: 1.5px dashed var(--line-strong); border-radius: 12px;
+  text-align: center; color: var(--mut); font-size: 13px;
+}
+.folder-bg.drag-src-folder .fp-outzone { display: block; }
+.fp-outzone.hot { border-color: var(--red); background: var(--err-bg); color: var(--red); }
+
+

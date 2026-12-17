@@ -23,17 +23,33 @@ SVG_NAMESPACE = "{http://www.w3.org/2000/svg}"
 def remove_edge_background(image: Image.Image, threshold: int) -> Image.Image:
     rgba = np.asarray(image.convert("RGBA")).copy()
     rgb = rgba[:, :, :3]
-    near_white = np.all(rgb >= threshold, axis=2).astype(np.uint8)
 
-    _, labels = cv2.connectedComponents(near_white, connectivity=8)
-    border_labels = np.unique(
-        np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1]))
-    )
-    border_labels = border_labels[border_labels != 0]
-    background = np.isin(labels, border_labels)
-    rgba[background, 3] = 0
+    # The source page is mostly an off-white background. Removing all near-white
+    # pixels makes enclosed white areas transparent too, which is preferable for
+    # this logo because VTracer should represent those areas as canvas cutouts.
+    near_white = np.all(rgb >= threshold, axis=2)
+
+    # Remove the source's bottom-right watermark regardless of its antialiasing.
+    # This is intentionally outside the logo's actual wire bounds in the supplied
+    # asset; keep this region separate from the general near-white mask so changing
+    # the threshold does not alter logo geometry.
     height, width = rgba.shape[:2]
-    rgba[int(height * 0.90) :, int(width * 0.75) :, 3] = 0
+    watermark = np.zeros((height, width), dtype=bool)
+    watermark[int(height * 0.88) :, int(width * 0.70) :] = True
+
+    rgba[near_white | watermark, 3] = 0
+
+    # Drop isolated alpha fragments left around antialiased edges. Small connected
+    # foreground components are usually tracing noise rather than logo details.
+    alpha = rgba[:, :, 3]
+    foreground = (alpha > 127).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(foreground, 8)
+    keep = np.zeros(count, dtype=bool)
+    # Scale with the source while retaining meaningful long/thin logo wires.
+    minimum_area = max(24, int(height * width * 0.00003))
+    keep[stats[:, cv2.CC_STAT_AREA] >= minimum_area] = True
+    keep[0] = False
+    rgba[:, :, 3] = np.where(keep[labels], alpha, 0).astype(np.uint8)
 
     return Image.fromarray(rgba)
 
@@ -52,10 +68,10 @@ def vectorize(input_path: Path, output_path: Path, threshold: int) -> int:
         vtracer.convert_image_to_svg_py(
             str(transparent_png),
             str(temporary_svg),
-            colormode="color",
+            colormode="binary",
             hierarchical="stacked",
             mode="polygon",
-            filter_speckle=4,
+            filter_speckle=20,
             color_precision=6,
             layer_difference=16,
             corner_threshold=60,

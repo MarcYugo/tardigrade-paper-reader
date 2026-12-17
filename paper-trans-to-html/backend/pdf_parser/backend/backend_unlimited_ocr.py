@@ -428,7 +428,7 @@ def _record_math(out: list[str], ranges: list[dict], inner: str) -> None:
 
 
 def _record_plain(out: list[str], inner: str) -> None:
-    """把一段被 `$…$` / `\(…\)` 包住、但**不是公式**的内容（文献引用）当正文写回。
+    r"""把一段被 `$…$` / `\(…\)` 包住、但**不是公式**的内容（文献引用）当正文写回。
 
     定界符照摘（界面上不能看见 `$` / `\(`），但不记数学区间 —— 前端就不会把它
     换成 KaTeX，引用卡片标记（`r2-refs.js` 的 `.cite`）仍能按字符区间打上。

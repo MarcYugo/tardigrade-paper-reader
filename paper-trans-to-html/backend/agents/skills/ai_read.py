@@ -1,8 +1,10 @@
 """技能 · 辅助阅读（带受限工具的论文对话）
 
 从原 `agents/ai_read_agent.py` 迁来，现在是挂在统一 Agent 运行时
-（`agents/agent.py`）上的一个技能：**只声明**「系统提示词 + 两个工具 + 两个工具
-的后端实现」，工具循环交给 `run_tool_loop()`，前端事件契约保持不变。
+（`agents/agent.py`）上的一个技能：**只声明**「系统提示词 + 工具 + 工具后端实现」，
+工具循环交给 `run_tool_loop()`，前端事件契约保持不变。
+论文正文不再每轮全量塞进上下文：只给目录与笔记，由 Agent 用 `read_section` /
+`read_page` 按需读取。
 
 普通对话（`reply_chat` / `reply_chat_stream`）、笔记整理与上下文拼装仍在
 `backend/ai_read.py`；两边共用 `chat_payload()` / `clean_summary()` 等。
@@ -11,7 +13,7 @@
 
 | 函数 | 作用 |
 | --- | --- |
-| `SKILL` | 技能声明（`name="ai_read"`，提示词 + 两个工具） |
+| `SKILL` | 技能声明（`name="ai_read"`，提示词 + 工具） |
 | `reply_agent_stream()` | 带工具的流式对话：yield 正文增量、工具状态与页面动作 |
 | `add_summary_item()` | 执行 `add_note_to_summary`：把内容并进右侧「笔记整理」卡片 |
 | `locate_page()` | 按正文与公式 LaTeX 定位最相关的页面（从 1 开始） |
@@ -30,12 +32,19 @@ from ...ai_read import (EDIT_ITEM_CHARS, EDIT_TITLE_CHARS, MAX_REPLY_CHARS,
 from ...translate import Translator
 from ..agent import (Skill, run_tool_loop, run_tool_loop_async,
                      stream_completion, stream_completion_async)
+from ..tools.ai_read import AI_READ_TOOLS as AGENT_TOOLS
 
 
 _AGENT_SYSTEM = (
-    "\n\n你也是论文阅读 Agent，可以调用两个工具：add_note_to_summary 用来把用户要求的内容"
-    "**写进右侧的「笔记整理」卡片**（不是正文旁的笔记）；navigate_to_content 用来定位论文页、"
-    "指定笔记或打开笔记栏。"
+    "\n\n你也是论文阅读 Agent。上下文默认只给论文目录、笔记和已读章节标题，论文正文要**按需读取**："
+    "read_section 按目录里的 section_id 读取该节正文（含每页公式 LaTeX；长章节用 part 续读），"
+    "read_page 读取指定页（目录未覆盖的页或按页查看）。"
+    "先看笔记里的页码/原句和目录标题来判断该读哪一节；要回答论文正文内容而上下文里还没有"
+    "对应原文时，先调用读取工具，不要凭目录标题猜测或编造。"
+    "笔记和整理卡片已经足够回答时可以不读；一次可并行读多节，但不要无目的地把整篇读完；"
+    "回答时注明页码或章节。"
+    "add_note_to_summary 用来把用户要求的内容**写进右侧的「笔记整理」卡片**（不是正文旁的笔记）；"
+    "navigate_to_content 用来定位论文页、指定笔记或打开笔记栏。"
     "只有用户明确要求记录、整理成笔记时才写卡片；不要把普通问答自动写进去。"
     "写卡片时用 section 选分区：overview（总览）/ themes（主题梳理）/ connections（关联）/ "
     "questions（待想清楚）/ next（下一步）；写 themes 要给 title —— 与已有主题同名就追加一条要点，"
@@ -51,54 +60,6 @@ _AGENT_SYSTEM = (
     "笔记 ID 会在笔记上下文中提供，定位笔记时使用对应 ID。"
 )
 
-AGENT_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "add_note_to_summary",
-            "description": (
-                "把内容写进右侧的「笔记整理」卡片：按 section 追加到总览 / 主题梳理 / "
-                "关联 / 待想清楚 / 下一步，不新建笔记。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "section": {"type": "string",
-                                "enum": ["overview", "themes", "connections",
-                                         "questions", "next"],
-                                "description": "写到卡片的哪个分区"},
-                    "text": {"type": "string", "maxLength": 1200,
-                             "description": "要写进卡片的内容（一句话或一条要点，可含 Markdown；"
-                                            "公式用 LaTeX $…$（行内）/ $$…$$（独立成行），不要用反引号代码）"},
-                    "title": {"type": "string", "maxLength": 200,
-                              "description": "section=themes 时的主题标题；同名主题会追加要点"},
-                },
-                "required": ["section", "text"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "navigate_to_content",
-            "description": "将阅读器定位到论文页、某条笔记，或打开右侧笔记栏。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target": {"type": "string", "enum": ["paper", "note", "notes_panel"]},
-                    "page": {"type": "integer", "minimum": 1},
-                    "query": {"type": "string",
-                              "description": "论文中相关的原文短语或主题；定位后用于点亮对应文本框"},
-                    "note_id": {"type": "string", "description": "笔记上下文中的笔记 ID"},
-                },
-                "required": ["target"],
-                "additionalProperties": False,
-            },
-        },
-    },
-]
-
 SKILL = Skill(
     name="ai_read",
     title="辅助阅读",
@@ -106,23 +67,28 @@ SKILL = Skill(
                  "或把阅读器定位到论文页 / 某条笔记（跳转前先征求用户确认）。"),
     system_prompt=_AGENT_SYSTEM,
     tools=tuple(AGENT_TOOLS),
-    # 对话要快：最多 4 轮、总共 4 次调用、单轮最多 4 个并行；正文防跑飞
-    max_rounds=4,
-    max_calls=4,
+    # 对话要快：最多 5 轮、总共 6 次调用（含按需读章节）、单轮最多 4 个并行；正文防跑飞
+    max_rounds=5,
+    max_calls=6,
     max_per_round=4,
     max_chars=MAX_REPLY_CHARS,
+    max_tool_result_chars=14000,
     temperature=0.5,
     final_reply=True,
 )
 
 
 def _agent_payload(*, title: str, notes: list[dict], summary: dict | None,
-                   history: list[dict], message: str, article: str,
+                   history: list[dict], message: str, article: str = "",
+                   outline: str = "", loaded_sections: list | None = None,
                    pending_navigation: dict | None,
-                   navigation_answer: str | None) -> tuple[str, list[dict]]:
+                   navigation_answer: str | None,
+                   images: list | None = None) -> tuple[str, list[dict]]:
     """同步/异步两个入口共用的上下文拼装（避免两份提示词漂移）。"""
     system, msgs = chat_payload(title=title, notes=notes, summary=summary,
-                                history=history, message=message, article=article)
+                                history=history, message=message, article=article,
+                                outline=outline, loaded_sections=loaded_sections,
+                                images=images)
     system += SKILL.system_prompt
     if pending_navigation:
         target = pending_navigation.get("target")
@@ -140,19 +106,25 @@ def _agent_payload(*, title: str, notes: list[dict], summary: dict | None,
 
 def reply_agent_stream(translator: Translator, *, title: str, notes: list[dict],
                        summary: dict | None, history: list[dict], message: str,
-                       article: str = "", execute_tool=None,
+                       article: str = "", outline: str = "",
+                       loaded_sections: list | None = None, execute_tool=None,
                        pending_navigation: dict | None = None,
-                       navigation_answer: str | None = None) -> Iterator[dict]:
-    """带两个受限工具的 Agent 对话，事件是正文增量、工具状态与页面动作。
+                       navigation_answer: str | None = None,
+                       images: list | None = None) -> Iterator[dict]:
+    """带受限工具的 Agent 对话，事件是正文增量、工具状态与页面动作。
 
     循环本身在 `agents/agent.py::run_tool_loop`；这里只负责：
     拼上下文 + 技能提示词、把「上一轮待确认的导航」写进提示词、把通用的
     `confirmation` 事件转成前端认识的 `confirm_navigation`。
+    `images` 是附加图片：带 `label` 的 dict（论文配图，进会话上下文）或字符串 URL
+    （附在本次提问上），由 Responses API 的 `input_image` 接收。
     """
     system, msgs = _agent_payload(
         title=title, notes=notes, summary=summary, history=history,
-        message=message, article=article,
-        pending_navigation=pending_navigation, navigation_answer=navigation_answer)
+        message=message, article=article, outline=outline,
+        loaded_sections=loaded_sections,
+        pending_navigation=pending_navigation, navigation_answer=navigation_answer,
+        images=images)
     for event in run_tool_loop(
             complete=stream_completion(translator), system=system, messages=msgs,
             skill=SKILL, execute_tool=execute_tool):
@@ -166,9 +138,11 @@ def reply_agent_stream(translator: Translator, *, title: str, notes: list[dict],
 async def reply_agent_stream_async(translator: Translator, *, title: str,
                                    notes: list[dict], summary: dict | None,
                                    history: list[dict], message: str,
-                                   article: str = "", execute_tool=None,
+                                   article: str = "", outline: str = "",
+                                   loaded_sections: list | None = None, execute_tool=None,
                                    pending_navigation: dict | None = None,
-                                   navigation_answer: str | None = None) -> AsyncIterator[dict]:
+                                   navigation_answer: str | None = None,
+                                   images: list | None = None) -> AsyncIterator[dict]:
     """`reply_agent_stream` 的异步版：事件契约完全相同，前端无感。
 
     不再占用工作线程：一轮对话只占一个 coroutine，工具里的同步 IO 由
@@ -176,8 +150,10 @@ async def reply_agent_stream_async(translator: Translator, *, title: str,
     """
     system, msgs = _agent_payload(
         title=title, notes=notes, summary=summary, history=history,
-        message=message, article=article,
-        pending_navigation=pending_navigation, navigation_answer=navigation_answer)
+        message=message, article=article, outline=outline,
+        loaded_sections=loaded_sections,
+        pending_navigation=pending_navigation, navigation_answer=navigation_answer,
+        images=images)
     async for event in run_tool_loop_async(
             complete=stream_completion_async(translator), system=system,
             messages=msgs, skill=SKILL, execute_tool=execute_tool):

@@ -1289,7 +1289,7 @@ function createProviderDropdown(o) {
    语言清单由服务端下发（`target_langs`：键 -> 名字），所以后端加语言不用改前端；
    收起时是一张卡片（语言短码 + 名称 + 语言代码），展开是浮层列表，样式与上面一致。 */
 const LANG_SHORT = {
-  "zh-CN": "简", "zh-TW": "繁", en: "EN", ja: "日", ko: "한",
+  "zh-CN": "简", "zh-HK": "繁", "zh-TW": "繁", en: "EN", ja: "日", ko: "한",
   fr: "FR", de: "DE", es: "ES", pt: "PT", ru: "РУ", ar: "ع", hi: "हि",
 };
 function langAvatar(key) {
@@ -1463,7 +1463,7 @@ function openLlmModal(tab) {
   m.id = "llmModal";
   m.innerHTML = `
     <div class="modal-mask" data-close></div>
-    <div class="modal-card">
+    <div class="modal-card llm-card">
       <div class="modal-head"><b>⚙ 设置</b>
         <button class="modal-x" data-close title="关闭">×</button></div>
       <div class="tabs">
@@ -1476,7 +1476,7 @@ function openLlmModal(tab) {
           <b>配置跟账号走</b>：地址 / Key / 模型仅当前账号可见可用。
         </p>
         <div class="field">
-          <label for="lmProfileBtn">已保存的配置（最多 <span id="lmMax">3</span> 套，可随时切换）</label>
+          <label for="lmProfileBtn">已保存的配置<span class="hint">（最多 <span id="lmMax">3</span> 套，可随时切换）</span></label>
           <div class="drop" id="lmProfileDrop">
             <button class="drop-btn" id="lmProfileBtn" type="button"
                     aria-haspopup="listbox" aria-expanded="false"></button>
@@ -1489,10 +1489,6 @@ function openLlmModal(tab) {
             <button class="btn" id="lmDelete" type="button" title="删除选中的配置">删除</button>
           </div>
           <div class="hint" id="lmProfileHint"></div>
-        </div>
-        <div class="field">
-          <label for="lmProfileName">配置名称（可选，便于区分）</label>
-          <input id="lmProfileName" placeholder="如：官方 / 中转 / 本地 Ollama">
         </div>
         <div class="sep-line"></div>
         <div class="field">
@@ -1512,8 +1508,18 @@ function openLlmModal(tab) {
             </select>
           </div>
         </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="lmProfileName">配置名称<span class="hint">（可选，便于区分）</span></label>
+            <input id="lmProfileName" placeholder="如：官方 / 中转 / 本地 Ollama">
+          </div>
+          <div class="field" data-llm="need">
+            <label for="lmModel">模型<span class="hint" id="lmModelHint">（该服务商的模型名）</span></label>
+            <input id="lmModel" placeholder="deepseek-chat">
+          </div>
+        </div>
         <div class="field" data-llm="need">
-          <label for="lmBase">服务地址 (Base URL)</label>
+          <label for="lmBase">服务地址<span class="hint"> (Base URL)</span></label>
           <input id="lmBase" placeholder="https://api.deepseek.com">
         </div>
         <div class="field" data-llm="need">
@@ -1521,11 +1527,6 @@ function openLlmModal(tab) {
           <input id="lmKey" type="password" autocomplete="new-password" spellcheck="false"
                  placeholder="留空表示不修改">
           <label class="chk" style="margin-top:6px"><input type="checkbox" id="lmClearKey"> 清除已保存的 Key</label>
-        </div>
-        <div class="field" data-llm="need">
-          <label for="lmModel">模型</label>
-          <input id="lmModel" placeholder="deepseek-chat">
-          <div class="hint" id="lmModelHint">如 deepseek-chat / gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:7b</div>
         </div>
         <div class="field">
           <label for="lmLangBtn">翻译目标语言</label>
@@ -1904,12 +1905,6 @@ function openLlmModal(tab) {
     // 占位提示跟着服务商走：切到「兼容服务」这类没有预置值的地方时不会一头雾水
     baseEl.placeholder = base || "https://your-endpoint/v1";
     modelEl.placeholder = model || "模型名，如 qwen2.5:7b";
-    const hint = $("lmModelHint");
-    if (hint) {
-      hint.textContent = model
-        ? `如 ${model}，也可填该服务商的其他模型名`
-        : "如 deepseek-chat / gpt-4o-mini / qwen2.5:7b";
-    }
     providerDrop.render();
   }
 

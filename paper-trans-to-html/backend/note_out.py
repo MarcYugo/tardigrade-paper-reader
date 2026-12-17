@@ -481,13 +481,16 @@ def _block_map(doc: dict) -> dict[str, tuple[int, str]]:
 
 
 def _split_sentence_key(key: str) -> tuple[str, int]:
-    """`"p0b3#1"` → `("p0b3", 1)`；不是句子 key 时 `si=-1`（与前端 `keyParts` 同口径）。"""
+    """`"p0b3#1"` → `("p0b3", 1)`；行内公式 key `"p0b3#m2"` → `("p0b3", -1)`；
+    不是句子 key 时 `si=-1`（与前端 `keyParts` 同口径）。"""
     text = str(key or "")
     pos = text.rfind("#")
     if pos > 0:
         suffix = text[pos + 1:]
         if suffix.isdigit():
             return text[:pos], int(suffix)
+        if suffix.startswith("m") and suffix[1:].isdigit():
+            return text[:pos], -1
     return text, -1
 
 
@@ -519,9 +522,65 @@ def build_notes(anno: dict | None, doc: dict, rec: dict | None = None) -> dict:
     block_map = _block_map(doc)
     anno = anno or {}
 
+    # 块原文：行内公式笔记（"块id#m<mi>"）要按 math 下标取 LaTeX
+    blocks_raw: dict[str, tuple[int, dict]] = {}
+    for page_no, page in enumerate((doc or {}).get("pages") or [], start=1):
+        if not isinstance(page, dict):
+            continue
+        for block in page.get("texts") or []:
+            if isinstance(block, dict):
+                bid = str(block.get("id") or "")
+                if bid:
+                    blocks_raw[bid] = (page_no, block)
+
+    def _page_at(pi: int) -> dict:
+        pages = (doc or {}).get("pages") or []
+        return pages[pi] if 0 <= pi < len(pages) and isinstance(pages[pi], dict) else {}
+
     def resolve(block_id: str) -> tuple[str, int, int, str]:
-        base, si = _split_sentence_key(block_id)
+        key = str(block_id or "")
+        if key.startswith("@img:"):
+            parts = key.split(":", 2)
+            try:
+                page_no = int(parts[1]) + 1
+            except Exception:
+                page_no = 0
+            file = parts[2] if len(parts) > 2 else ""
+            cls = ""
+            for im in (_page_at(page_no - 1).get("images") or []) if page_no else []:
+                if isinstance(im, dict) and str(im.get("file") or "") == file:
+                    cls = _norm(im.get("class_name"))
+                    break
+            label = "图片" + (f"（{cls}）" if cls else "")
+            return key, -1, page_no, label
+        if key.startswith("@fb:"):
+            parts = key.split(":", 2)
+            try:
+                page_no = int(parts[1]) + 1
+            except Exception:
+                page_no = 0
+            box_id = parts[2] if len(parts) > 2 else ""
+            latex = ""
+            for fb in (_page_at(page_no - 1).get("formula_boxes") or []) if page_no else []:
+                if isinstance(fb, dict) and str(fb.get("id") or "") == box_id:
+                    latex = _norm(fb.get("latex"))
+                    break
+            return key, -1, page_no, (f"${latex}$" if latex else "公式")
+        base, si = _split_sentence_key(key)
         page, text = block_map.get(base, (0, ""))
+        m = re.search(r"#m(\d+)$", key)
+        if m:
+            mi = int(m.group(1))
+            raw = blocks_raw.get(base)
+            latex = ""
+            if raw:
+                page, block = raw
+                math = block.get("math") or []
+                if 0 <= mi < len(math) and isinstance(math[mi], dict):
+                    latex = _norm(math[mi].get("latex"))
+            if latex:
+                return base, -1, page, f"${latex}$"
+            return base, -1, page, _sentence_at(text, -1)
         return base, si, page, _sentence_at(text, si)
 
     sentence_notes: list[dict] = []

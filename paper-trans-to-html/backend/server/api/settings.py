@@ -4,10 +4,9 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Body, HTTPException, Request
-from starlette.concurrency import run_in_threadpool
 
 from ... import auth as auth_mod, pdf_parser
-from ...agents.llm import LlmUnavailable, probe_llm
+from ...agents.llm import LlmUnavailable, probe_llm_async
 from ...translate import resolve_lang
 from .. import runtime
 from ..config import PARSER_BACKENDS
@@ -155,7 +154,7 @@ async def api_test_llm(request: Request, payload: dict = Body(...)):
     base = (payload.get("base_url") or (prof or {}).get("base_url") or saved["base_url"]).strip()
     model = (payload.get("model") or (prof or {}).get("model") or saved["model"]).strip()
     try:
-        msg = await run_in_threadpool(probe_llm, base, key, model)
+        msg = await probe_llm_async(base, key, model)
     except LlmUnavailable as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "message": msg}
@@ -219,7 +218,7 @@ def api_test_scholar(request: Request, payload: dict = Body(default=None)):
         raw = payload.get(field)
         if isinstance(raw, str) and raw.strip():
             conf[field] = raw.strip()
-    from .agents.skills.note_out import probe_scholar
+    from ...notes_out.refs_search import probe_scholar
     try:
         return probe_scholar(scholar_agent_config(conf))
     except Exception as exc:                  # 网络异常不应 500，按“不可用”回前端

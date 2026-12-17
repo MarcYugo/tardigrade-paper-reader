@@ -1,4 +1,4 @@
-/* 文献核验（backend/ref_verify.py + js/ref-verify.js）：
+/* 文献核验（backend/notes_out/ref_verify.py + js/ref-verify.js）：
    卡片里状态**只用图标**（✓ / ✕ / ?，文字说明在 title 里），后面跟信任程度与命中的文献。 */
 .refpop .rp-meta {
   margin-top: 5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -20,7 +20,13 @@
 }
 
 /* ---------- 文献核验弹窗（顶栏「📚 文献核验」） ---------- */
-.modal-card.rv-card { max-width: 660px; }
+/* 卡片用弹性列布局：头部 / 底部固定，正文区自适应剩余高度（内部滚动），
+   这样 #rvList 不会再按固定 vh 撑高卡片导致整张卡片溢出窗口把 .modal-head 顶出可视区。 */
+.modal-card.rv-card { max-width: 660px; overflow: hidden; }
+.modal-card.rv-card > .modal-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column;
+}
 .rv-sum {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   margin: 0 0 10px; font-size: 12.5px; color: var(--mut);
@@ -51,7 +57,9 @@
 .rv-force-btn[disabled] { opacity: .5; pointer-events: none; }
 .rv-list {
   display: flex; flex-direction: column; gap: 10px;
-  max-height: min(52vh, 560px); overflow: auto; overscroll-behavior: contain;
+  /* 在 .rv-card 的弹性布局里占满正文区剩余高度，自身滚动，不再固定 min(52vh,560px) */
+  flex: 1 1 auto; min-height: 0;
+  overflow: auto; overscroll-behavior: contain;
   padding-right: 2px;
 }
 .rv-row {

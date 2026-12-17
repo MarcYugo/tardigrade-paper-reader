@@ -50,10 +50,13 @@ def _client(**cfg) -> LlmClient:
                       "retry_backoff": 0, **cfg})
 
 
-_OK = {"choices": [{"message": {"content": "ok"}}],
-       "usage": {"prompt_tokens": 3, "completion_tokens": 1}}
-_DELTA = 'data: {"choices":[{"delta":{"content":"hi"}}]}'
-_USAGE = 'data: {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}'
+_OK = {"object": "response", "status": "completed",
+       "output": [{"type": "message", "role": "assistant",
+                   "content": [{"type": "output_text", "text": "ok"}]}],
+       "usage": {"input_tokens": 3, "output_tokens": 1}}
+_DELTA = 'data: {"type":"response.output_text.delta","delta":"hi"}'
+_USAGE = ('data: {"type":"response.completed","response":{"status":"completed",'
+          '"output":[],"usage":{"input_tokens":5,"output_tokens":2}}}')
 
 
 class RetryTest(unittest.TestCase):
@@ -61,18 +64,20 @@ class RetryTest(unittest.TestCase):
         client = _client()
         with mock.patch("backend.agents.llm.httpx.post",
                         side_effect=[_Resp(429), _Resp(200, _OK)]) as post:
-            data = client.post_chat_payload({"model": "m"})
+            data = client.post_responses({"model": "m"})
         self.assertEqual(post.call_count, 2)
-        self.assertEqual(data["choices"][0]["message"]["content"], "ok")
-        self.assertEqual(client.last_usage,
-                         {"prompt_tokens": 3, "completion_tokens": 1})
+        self.assertEqual(data["output"][0]["content"][0]["text"], "ok")
+        self.assertEqual(client.last_usage["input_tokens"], 3)
+        self.assertEqual(client.last_usage["output_tokens"], 1)
+        self.assertEqual(client.last_usage["prompt_tokens"], 3)   # chat 口径兼容
+        self.assertTrue(post.call_args.args[0].endswith("/responses"))
 
     def test_does_not_retry_bad_request(self):
         client = _client()
         with mock.patch("backend.agents.llm.httpx.post",
                         side_effect=[_Resp(400)]) as post:
             with self.assertRaises(LlmUnavailable) as ctx:
-                client.post_chat_payload({"model": "m"})
+                client.post_responses({"model": "m"})
         self.assertEqual(post.call_count, 1)
         self.assertIn("400", str(ctx.exception))
 
@@ -81,14 +86,14 @@ class RetryTest(unittest.TestCase):
         with mock.patch("backend.agents.llm.httpx.post",
                         side_effect=[_Resp(503), _Resp(503), _Resp(503)]) as post:
             with self.assertRaises(LlmUnavailable):
-                client.post_chat_payload({"model": "m"})
+                client.post_responses({"model": "m"})
         self.assertEqual(post.call_count, 3)          # 1 次 + 2 次重试
 
     def test_retries_connection_errors(self):
         client = _client()
         with mock.patch("backend.agents.llm.httpx.post",
                         side_effect=[RuntimeError("dns"), _Resp(200, _OK)]) as post:
-            client.post_chat_payload({"model": "m"})
+            client.post_responses({"model": "m"})
         self.assertEqual(post.call_count, 2)
 
     def test_no_retry_when_disabled(self):
@@ -96,7 +101,7 @@ class RetryTest(unittest.TestCase):
         with mock.patch("backend.agents.llm.httpx.post",
                         side_effect=[_Resp(429)]) as post:
             with self.assertRaises(LlmUnavailable):
-                client.post_chat_payload({"model": "m"})
+                client.post_responses({"model": "m"})
         self.assertEqual(post.call_count, 1)
 
 
@@ -107,10 +112,11 @@ class StreamUsageTest(unittest.TestCase):
         with mock.patch("backend.agents.llm.httpx.stream", return_value=stream):
             events = list(client.chat_completion_stream(
                 "sys", [{"role": "user", "content": "hi"}]))
-        self.assertEqual(client.last_usage,
-                         {"prompt_tokens": 5, "completion_tokens": 2})
+        self.assertEqual(client.last_usage["input_tokens"], 5)
+        self.assertEqual(client.last_usage["output_tokens"], 2)
         completion = [e for e in events if e["type"] == "completion"][-1]
-        self.assertEqual(completion["usage"]["prompt_tokens"], 5)
+        self.assertEqual(completion["usage"]["input_tokens"], 5)
+        self.assertEqual(completion["message"]["content"], "hi")
 
     def test_stream_retries_before_any_delta(self):
         client = _client()

@@ -1,4 +1,21 @@
-# Tardigrade Paper Reader - PDF to HTML Reading App
+<div align="center">
+  <table border="0" cellspacing="0" cellpadding="0">
+    <tr>
+      <td align="center" valign="middle">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./paper-trans-to-html/frontend/logo/tardigrade3-light.svg">
+          <img src="./paper-trans-to-html/frontend/logo/tardigrade3.svg" alt="Tardigrade Logo" width="40" height="40">
+        </picture>
+      </td>
+      <td align="left" valign="middle">
+        <h2 style="font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade Paper Reader · PDF to HTML</h2>
+      </td>
+    </tr>
+  </table>
+</div>
+
+
+Tardigrade is a paper reading system for individuals and small teams. It parses PDFs into layout pages that can be read in the browser, and provides translation, highlighting, notes, citation jumping, table of contents, reading history, paper sharing, note export, and AI-assisted reading.
 
 [简体中文](./README.md) | **English**
 
@@ -77,6 +94,20 @@ timeline
              : Configure via environment variables
              : Agent-assisted reading becomes asynchronous
              : Add more LLM providers
+        12/14 : Add paper folder organization
+              : Fix Traditional Chinese target language to zh-HK
+        12/16 : Split Agent skills and tools
+              : Add reference verification skill
+              : Superscript citation parsing on the OCR path
+              : Image / formula / table notes
+        12/17 : Conversation context becomes TOC + notes
+              : Load paper content on demand
+              : LLM API switched to Responses
+              : Support image input
+              : TOC extraction merged into the Agent
+              : Extract headings every 10 pages
+              : Page elements can be added to the session
+              : All Agent skills run asynchronously
 ```
 
 <details>
@@ -122,6 +153,12 @@ timeline
 
 13. [26/12/8] Optimized the MongoDB data-storage design; changed the way environment variables are configured; made agent-assisted reading asynchronous; added more LLM providers.
 
+14. [26/12/14] Added paper folder organization; fixed the Traditional Chinese translation target language to zh-HK.
+
+15. [26/12/16] Split Agent skills and tools, and added a reference verification skill; added superscript citation format parsing and display for references on the unlimited-ocr parsing path; added image, formula, and table notes;
+
+16. [26/12/17] Changed the assisted-reading conversation context to TOC + notes, so the agent loads paper content on demand based on the conversation; switched the LLM interface to Responses and added image input support; merged LLM TOC extraction into the agent and changed it to input 10 pages at a time for heading extraction, avoiding feeding an entire very long document into the context window and accommodating locally deployed small models with shorter context windows; elements on the reading page can be selected and added to the conversation; all agent skills now execute asynchronously.
+
 </details>
 
 ## Architecture
@@ -141,13 +178,15 @@ flowchart TB
     end
 
     subgraph AG["⑤ Agent runtime · backend/agents"]
-        AG1["Runtime agent.py<br/>tool loop · conversation-history cleanup"]
-        AG2["LLM access llm.py<br/>streaming · tool_calls · three profiles"]
-        AG3["Skill · Assisted reading<br/>write digest cards · locate page / notes"]
+        AG1["Runtime agent.py<br/>tool loop · conversation-history cleanup and management"]
+        AG2["LLM access llm.py<br/>Responses API · streaming · tool_calls"]
+        AG3["Skill · Assisted reading<br/>TOC + on-demand section reading · locate"]
         AG4["Skill · Note export<br/>verify references · generate report"]
         AG5["Skill · Note images<br/>generate drawing code"]
         AG6["Skill · Comm bridge<br/>transfer key · consume / reply"]
-        AG1 ~~~ AG2 ~~~ AG3 ~~~ AG4 ~~~ AG5 ~~~ AG6
+        AG7["Skill · TOC extraction<br/>detect headings every 10 pages"]
+        AG8["Skill · Reference check<br/>extract metadata · academic search"]
+        AG1 ~~~ AG2 ~~~ AG3 ~~~ AG4 ~~~ AG5 ~~~ AG6 ~~~ AG7 ~~~ AG8
     end
 
     subgraph CORE[" "]
@@ -169,7 +208,7 @@ flowchart TB
         subgraph APP["② Application layer · FastAPI monolith app.py"]
             A1["HTTP API + static hosting<br/>AuthGate · 302 / 401"]
             A2["Accounts / sessions / preferences<br/>auth.py · settings.py · PBKDF2"]
-            A3["API groups<br/>docs · anno · translate · ai · share"]
+            A3["server/api split by domain<br/>auth · papers · reading · sharing · toc<br/>ai · export · transfer · translate · system"]
             A1 ~~~ A2 ~~~ A3
         end
         subgraph STOR["④ Storage layer · storage / mongo_store"]
@@ -183,12 +222,12 @@ flowchart TB
 
     subgraph INFRA["⑦ External services · parsing services / sandbox / comm module / database"]
         I4["LLM services<br/>Ollama · vLLM · SGLang"]
-        I3[("MongoDB · GridFS<br/>nine collections + figure blobs")]
+        I3[("MongoDB · GridFS<br/>papers / reading / accounts and figure data")]
         I6["Surya 2 service<br/>surya_doc_parse_service"]
         I7["Unlimited-OCR service<br/>unlimited_ocr_service · official API"]
         I1["draw-sandbox :8090<br/>drawing sandbox"]
         I2["agent_comm_service<br/>Redis Streams · comm gateway"]
-        I5["Academic search<br/>OpenAlex · Semantic Scholar"]
+        I5["Academic search<br/>OpenAlex · Crossref · arXiv · web search"]
     end
 
     %% ── Presentation layer → Application layer ──
@@ -231,6 +270,8 @@ flowchart TB
     AG1 ==> AG4
     AG1 ==> AG5
     AG1 ==> AG6
+    AG1 ==> AG7
+    AG1 ==> AG8
 
     %% ── Agent skills → Capability layer (reuse) ──
     AG3 -.->|"reuse ai_read"| C5
@@ -261,7 +302,7 @@ flowchart TB
     classDef dbN fill:#2e3a45,stroke:#2e3a45,stroke-width:1.2px,color:#eef2f6
 
     class FE1,FE2,FE3,FE4,FE5,FE6 feN;
-    class AG1,AG2,AG3,AG4,AG5,AG6 agN;
+    class AG1,AG2,AG3,AG4,AG5,AG6,AG7,AG8 agN;
     class C1,C2,C3,C4,C5,C6 capN;
     class A1,A2,A3 appN;
     class S1,S2,S3 stoN;
@@ -333,16 +374,16 @@ Parses paper PDFs into **data that can reproduce the original layout** (text blo
 
 ## MongoDB Data Storage
 
-All paper data is stored in MongoDB (see `services/mongo_configuration/` for deployment). By default it only listens on localhost, so only apps on this machine can connect, which is more suitable for personal use or small labs.
+Paper data is preferentially stored in MongoDB (see `services/mongo_configuration/` for deployment). By default it only listens on localhost, so only apps on this machine can connect, which is more suitable for personal use or small labs.
 
 Stored content:
 
-- **Papers** — metadata, page count, reading progress and status, and the account each paper belongs to;
-- **Layout data and figures** — parsing results and paper figures; they are not lost after restarting, rebuilding containers, or switching machines;
-- **Highlights / Notes / Translations / Reference checks** — annotations and translation cache, so the same sentence is not translated twice;
-- **Accounts and sessions** — login accounts (passwords stored as salted hashes), login sessions (expired ones are cleaned up automatically), and each account's own preferences and LLM settings.
+- **Papers and reading** — paper metadata, ownership, sharing, table of contents and reading status; reading progress is saved independently per “paper × user”;
+- **Layout data and figures** — parsed per-page layout, per-language translations and paper figures; they are not lost after restarting, rebuilding containers, or switching machines;
+- **Annotations and verification** — highlights, notes, selected-sentence translations and reference verification results; the same sentence is not translated twice;
+- **Accounts and sessions** — login accounts (passwords stored as salted hashes), login sessions (expired ones are cleaned up automatically), and each account's own preferences and up to three sets of LLM settings.
 
-Data is isolated by account: each account can only see and operate its own uploaded papers.
+Some legacy collections are kept for compatible reads or upgrade migration. Data is isolated by account: each account can only see and operate papers it uploaded or was granted sharing permission for.
 
 The app still works when the database is not started: it automatically falls back to local file storage and shows a notice on the page. Click "Retry connection" to switch back to the database without restarting the service.
 
@@ -364,6 +405,12 @@ To communicate with the built-in tardigrade agent from other agent products, a s
 ## LLM Settings
 The LLM settings provide presets for <img src="./paper-trans-to-html/frontend/logo/provider/openai-white.svg"> `OpenAI`, <img src="./paper-trans-to-html/frontend/logo/provider/anthropic-white.svg"> `Anthropic`, <img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`, <img src="./paper-trans-to-html/frontend/logo/provider/grok-white.svg"> `Grok`, <img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`, <img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google`, and `local self-hosted mode`.
 > In practice there is no fixed base URL and any can be chosen; only up to 3 settings can be saved.
+
+## Assisted Reading Sessions and LLM TOC Extraction
+
+The context engineering of assisted-reading sessions uses a fixed context plus on-demand loading of paper body paragraphs. The fixed context means the paper's table of contents + notes + organized note content; the agent loads the relevant paper paragraphs on demand according to the user's question, reducing token consumption. In addition, elements on the paper page can be selected and added to the assisted-reading session context.
+
+LLM TOC extraction is merged into an agent skill and is extracted by inputting 10 pages at a time, avoiding feeding ultra-long documents and accommodating locally deployed models with short context windows.
 
 ## Features
 
@@ -425,8 +472,8 @@ Exporting note images with the Agent requires starting the sandbox container `se
 - [x] ~~unlimited-ocr parsing backend optimization~~
 - [x] ~~Note export feature~~
 - [x] ~~Agent communication module design~~
-- [ ] Agent feature optimization
-- [ ] Internal code optimization of the app
+- [x] ~~Agent feature optimization~~
+- [x] ~~Internal code optimization of the app~~
 - [ ] Note import feature
 
 <!-- https://github.com/MarcYugo/tardigrade-paper-reader -->

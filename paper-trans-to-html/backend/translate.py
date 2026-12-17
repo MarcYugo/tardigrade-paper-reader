@@ -3,8 +3,8 @@
 **原文语言不配、也不猜**：交给 LLM 自己识别（论文可能是英/日/德…）；这里只决定
 **译文用哪种语言**（见 `TARGET_LANGS`），以及按语言分开缓存译文（`cache_key`）。
 
-后端优先走 **OpenAI 兼容的 chat/completions**(DeepSeek / OpenAI / 自建中转都行，
-批量 + JSON 输出)，未配置 Key 时若安装了 deep-translator 则退化为免费 Google 翻译；
+后端优先走 **OpenAI 兼容的 Responses API**（`POST {base}/responses`，DeepSeek / OpenAI / 自建中转都行，
+批量 + JSON 输出），未配置 Key 时若安装了 deep-translator 则退化为免费 Google 翻译；
 两者都不可用时 `ready=False`，前端会给出配置提示。
 
 配置项(见 `settings.py` 的优先级说明)：
@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -46,7 +47,9 @@ _DEVANAGARI = re.compile(r"[\u0900-\u097f]")               # 印地文（天城�
 # 想加语言在这里加一行即可（Google 免费兜底也直接用它当目标语言代码）。
 TARGET_LANGS: dict[str, str] = {
     "zh-CN": "简体中文",
-    "zh-TW": "繁體中文",
+    # 繁体用「中国香港」这一支（国内主要使用的繁体），**不是**台湾正体：
+    # 字形是繁體，但用词按内地/香港习惯（軟件・網絡・數據・程序），不用台灣的 軟體・網路・資料・程式
+    "zh-HK": "繁體中文",
     "en": "English",
     "ja": "日本語",
     "ko": "한국어",
@@ -63,7 +66,18 @@ DEFAULT_TARGET_LANG = "zh-CN"
 # 常见别名（旧配置 / 浏览器地区码里可能出现 zh、zh-Hans、en-US 这类写法）
 _LANG_ALIAS = {
     "zh": "zh-CN", "zh-hans": "zh-CN", "zh-sg": "zh-CN", "cn": "zh-CN",
-    "zh-hant": "zh-TW", "zh-hk": "zh-TW", "zh-mo": "zh-TW",
+    "zh-hant": "zh-HK", "zh-hk": "zh-HK", "zh-mo": "zh-HK",
+    # 旧数据 / 老配置里存的是台湾正体（zh-TW）：一并归到上面的国内繁体
+    "zh-tw": "zh-HK",
+}
+
+# Google 免费兜底只认 zh-TW / zh-CN：国内繁体（zh-HK）按 zh-TW 送过去
+_GOOGLE_LANG = {"zh-HK": "zh-TW"}
+
+# 某些语言的用字要求（补进翻译提示词；键是 TARGET_LANGS 里的规范键）
+_LANG_HINT = {
+    "zh-HK": "繁体字形按中国内地 / 香港习惯书写：用「軟件、網絡、數據、程序、硬盤、信息」，"
+             "不要用台湾用语「軟體、網路、資料、程式、硬碟、資訊」。",
 }
 
 
@@ -200,8 +214,10 @@ def needs_translation(text: str, lang=None) -> bool:
 
 def translation_prompt(lang=None) -> str:
     """翻译提示词：**目标语言可配**，原文语言由 LLM 自行识别。"""
-    target = lang_name(lang)
-    return (
+    key = normalize_lang(lang)
+    target = TARGET_LANGS[key]
+    hint = _LANG_HINT.get(key, "")
+    head = (
         f"你是一名严谨的学术论文翻译助手，负责把论文原文翻译成{target}；"
         "原文是什么语言你自己识别，不用问用户。\n"
         "规则：\n"
@@ -212,57 +228,17 @@ def translation_prompt(lang=None) -> str:
         f"3. 段落若已经是{target}，原样返回，不要改写、也不要另作翻译。\n"
         "4. 只做翻译，不要添加解释或额外说明。\n"
         "5. 每个输入段落输出**一个连续段落**：不要在句与句之间插入空行或换行。\n"
+    )
+    if hint:
+        head += f"6. {hint}\n"
+    return head + (
         "用户会发送一个 JSON 对象：{\"texts\": [\"段落1\", \"段落2\", ...]}。\n"
         "请返回一个 JSON 对象：{\"translations\": [\"译文1\", \"译文2\", ...]}，"
         "数量与顺序必须与输入一一对应。只输出 JSON。"
     )
 
 
-# ---------------- 目录提取（PDF 没有自带书签时用全文让 LLM 排一份） ----------------
-_TOC_PROMPT = (
-    "你是学术论文的排版助手，任务是从论文全文里**识别章节标题并整理成目录**。\n"
-    "用户给你的文本按页给出：每一页以【第N页】开头，后面是该页的候选标题行。\n"
-    "规则：\n"
-    "1. 只输出真正的章节/小节标题（如 Abstract、1 Introduction、2.1 Method、"
-    "Experiments、References），**不要**输出正文句子、图表标题（Figure/Table 开头）、"
-    "公式编号、页眉页脚、作者与单位、参考文献条目。\n"
-    "2. 标题**保留原文语言与编号**，不要翻译、不要改写、不要加序号。\n"
-    "3. `page` 取该标题所在页的页码（按【第N页】标记），`level` 从 1 开始、子标题更深。\n"
-    "4. 按文中出现顺序输出，宁少勿多；整篇没有可识别的章节就返回空数组。\n"
-    "只输出 JSON：{\"outline\": [{\"level\": 1, \"title\": \"...\", \"page\": 1}]}"
-)
-
-
-def extract_outline(translator: "Translator", title: str, context: str,
-                    max_items: int = 120) -> list[dict]:
-    """让 LLM 从全文里提取目录，返回 `[{level, title, page}]`（已清洗/夹紧）。"""
-    user = (f"论文标题：{title or '（未知）'}\n\n"
-            f"论文正文（按页给出候选标题行）：\n{context}\n\n"
-            f"请输出目录 JSON。")
-    data = translator.chat_json(_TOC_PROMPT, user)
-    rows = data.get("outline") if isinstance(data, dict) else None
-    if isinstance(rows, dict):                       # 有的模型会包一层 {数字: {...}}
-        rows = list(rows.values())
-    if not isinstance(rows, list):
-        raise LlmUnavailable("返回结果里没有 outline 列表，请重试")
-
-    out: list[dict] = []
-    for row in rows[:max_items]:
-        if not isinstance(row, dict):
-            continue
-        t = " ".join(str(row.get("title") or "").split())
-        if not t:
-            continue
-        try:
-            page = int(row.get("page") or 0)
-        except Exception:
-            page = 0
-        try:
-            level = int(row.get("level") or 1)
-        except Exception:
-            level = 1
-        out.append({"level": max(1, min(level, 4)), "title": t[:200], "page": max(0, page)})
-    return out
+# 目录提取已迁入 `agents/skills/toc.py`（技能 + save_toc 工具，见 `server/api/toc.py`）。
 
 
 class Translator:
@@ -315,8 +291,7 @@ class Translator:
         return self.llm.status_text
 
     # ---------------- 批量翻译 ----------------
-    def translate(self, texts: list[str]) -> list[str]:
-        """输入与输出等长；无需翻译的项(已是目标语言/空/纯符号)原样或留空返回。"""
+    def _prepare_translation(self, texts: list[str]) -> tuple[list[tuple[int, str]], list[str]]:
         jobs: list[tuple[int, str]] = []
         out: list[str] = [""] * len(texts)
         for i, t in enumerate(texts):
@@ -326,6 +301,11 @@ class Translator:
                 out[i] = t if is_target_language(t, self.target_lang) else ""
                 continue
             jobs.append((i, t))
+        return jobs, out
+
+    def translate(self, texts: list[str]) -> list[str]:
+        """输入与输出等长；无需翻译的项(已是目标语言/空/纯符号)原样或留空返回。"""
+        jobs, out = self._prepare_translation(texts)
         if not jobs:
             return out
         if not self.ready:
@@ -335,6 +315,20 @@ class Translator:
             self._google(jobs, out)
         else:
             self._openai_compat(jobs, out)
+        return out
+
+    async def translate_async(self, texts: list[str]) -> list[str]:
+        """`translate()` 的异步版：LLM 请求不占工作线程（Google 兜底放线程跑）。"""
+        jobs, out = self._prepare_translation(texts)
+        if not jobs:
+            return out
+        if not self.ready:
+            raise LlmUnavailable(self.status_text)
+
+        if self.backend == "google":
+            await asyncio.to_thread(self._google, jobs, out)
+        else:
+            await self._openai_compat_async(jobs, out)
         return out
 
     # ---------------- 对话能力：转发给 LlmClient ----------------
@@ -403,6 +397,29 @@ class Translator:
         return self._async_llm().chat_completion_stream(
             system, messages, tools=tools, temperature=temperature)
 
+    async def chat_json_async(self, system: str, user: str, *,
+                              temperature: float = 0.1,
+                              max_tokens: int | None = None) -> dict:
+        """`chat_json()` 的异步版。"""
+        self._require_llm("这类任务")
+        return await self._async_llm().chat_json(
+            system, user, temperature=temperature, max_tokens=max_tokens)
+
+    async def chat_async(self, system: str, messages: list[dict], *,
+                         temperature: float = 0.3) -> str:
+        """`chat()` 的异步版。"""
+        self._require_llm("对话")
+        return await self._async_llm().chat(system, messages,
+                                            temperature=temperature)
+
+    async def chat_completion_async(self, system: str, messages: list[dict], *,
+                                    tools: list[dict] | None = None,
+                                    temperature: float = 0.3) -> dict:
+        """`chat_completion()` 的异步版。"""
+        self._require_llm("对话")
+        return await self._async_llm().chat_completion(
+            system, messages, tools=tools, temperature=temperature)
+
     def validate_chat(self, messages: list[dict]) -> None:
         """在开启流式响应前校验当前账号是否可用对话模型。"""
         self._require_llm("对话")
@@ -419,31 +436,41 @@ class Translator:
         self._require_llm("对话")
         return self.llm.chat_stream(system, messages, temperature=temperature)
 
-    def _openai_compat(self, jobs: list[tuple[int, str]], out: list[str]) -> None:
+    def _translation_body(self, jobs: list[tuple[int, str]]) -> dict:
+        """翻译任务的 Responses 请求体：`instructions` + `input`（JSON 输出）。"""
         ordered = [t for _, t in jobs]
         body = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": translation_prompt(self.target_lang)},
-                {"role": "user", "content": json.dumps({"texts": ordered}, ensure_ascii=False)},
-            ],
+            "instructions": translation_prompt(self.target_lang),
+            "input": json.dumps({"texts": ordered}, ensure_ascii=False),
             "temperature": 0.2,
         }
-        # Anthropic 的 OpenAI 兼容层不支持 response_format（带上会报错）；
+        # Anthropic 的 OpenAI 兼容层不支持 JSON 模式（带上会报错）；
         # 提示词已明确要求只输出 JSON，解析端 (`extract_json`) 也能从文本里兜住。
         if self.provider != "anthropic":
-            body["response_format"] = {"type": "json_object"}
-        content = self.llm.post_chat(body)
+            body["text"] = {"format": {"type": "json_object"}}
+        return body
 
+    @staticmethod
+    def _apply_translation(content: str, jobs: list[tuple[int, str]],
+                           out: list[str]) -> None:
         data = extract_json(content) or {}
         arr = data.get("translations") if isinstance(data, dict) else data
-        if isinstance(arr, list):
-            for idx, (pos, _t) in enumerate(jobs):
-                zh = arr[idx] if idx < len(arr) else ""
-                out[pos] = (zh or "").strip()
-        else:
+        if not isinstance(arr, list):
             raise LlmUnavailable("翻译结果格式不符，请重试")
+        for idx, (pos, _t) in enumerate(jobs):
+            zh = arr[idx] if idx < len(arr) else ""
+            out[pos] = (zh or "").strip()
 
+    def _openai_compat(self, jobs: list[tuple[int, str]], out: list[str]) -> None:
+        content = self.llm.post_text(self._translation_body(jobs))
+        self._apply_translation(content, jobs, out)
+
+    async def _openai_compat_async(self, jobs: list[tuple[int, str]],
+                                   out: list[str]) -> None:
+        content = await self._async_llm().post_text_async(
+            self._translation_body(jobs))
+        self._apply_translation(content, jobs, out)
     # ---------------- Google 兜底 ----------------
     def _google(self, jobs: list[tuple[int, str]], out: list[str]) -> None:
         """无需 Key，但翻译质量与稳定性都不如 LLM，仅作兜底（源语言同样交给它自动识别）。"""
@@ -451,7 +478,7 @@ class Translator:
             from deep_translator import GoogleTranslator
         except Exception as exc:
             raise LlmUnavailable("未安装 deep-translator，无法使用免费翻译") from exc
-        tr = GoogleTranslator(source="auto", target=self.target_lang)
+        tr = GoogleTranslator(source="auto", target=_GOOGLE_LANG.get(self.target_lang, self.target_lang))
         for pos, t in jobs:
             try:
                 out[pos] = (tr.translate(t) or "").strip()

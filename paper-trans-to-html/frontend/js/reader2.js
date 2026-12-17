@@ -34,6 +34,12 @@
   const ZOOM = () => ZOOMS[zoomIdx];
   const pages = [];
   const itemById = {};
+  /* 对象笔记（图片 / 页面公式框）的 key → 宿主 item：
+       · "@img:<pi>:<file>"   → 图片 item（不在 itemById 里，单独登记）
+       · "@fb:<pi>:<boxId>"   → 公式框锚定的文字块（attachFormulaBoxes 登记）
+     句子 / 行内公式 / 整块公式笔记的 key 都以块 id 开头，直接 findItem 即可。 */
+  const noteHosts = new Map();
+  const extraNoteHosts = [];     // 不在 itemById 里的笔记宿主（图片）：renderAllNotes 要单独重画
   const zh = {};            // 段落(块)id -> 中文
   const noZh = new Set();
   let anno = { highlights: {}, notes: [], free_notes: [] };
@@ -89,6 +95,68 @@
 
   /* ================= 基础查询 ================= */
   function findItem(id) { return itemById[id] || null; }
+  /* 笔记 key → 宿主 item（句子/块 id 直接查 itemById；@img / @fb 查对象登记表） */
+  function noteHostOf(key) {
+    const k = String(key || "");
+    if (k.charAt(0) === "@") return noteHosts.get(k) || null;
+    return findItem(keyParts(k).id);
+  }
+  function registerNoteHost(key, item) {
+    if (key && item) noteHosts.set(String(key), item);
+  }
+  /* 按 key 解析 / 选中对象（图片、整块公式、行内公式、页面公式框），返回对应的 DOM 元素 */
+  function selectNoteKey(key) {
+    const k = String(key || "");
+    if (!k) return null;
+    if (k.startsWith("@img:")) {
+      const it = noteHostOf(k);
+      if (!it || !it.el) return null;
+      setTargetSelection({ kind: "img", key: k, el: it.el, item: it, pi: it.pi });
+      return it.el;
+    }
+    if (k.startsWith("@fb:")) {
+      const it = noteHostOf(k);
+      const fb = it && (it.formulaBoxes || []).find(b => b._noteKey === k);
+      if (!fb) return null;
+      const ft = formulaTargetFromEl(fb);
+      if (fb._selectRef) setSelection([fb._selectRef], false, fb, ft);
+      else if (ft) setTargetSelection(ft);
+      return fb;
+    }
+    const p = keyParts(k);
+    const item = findItem(p.id);
+    if (!item) return null;
+    const m = /^m(\d+)$/.exec(p.sub || "");
+    if (m) {
+      const mi = parseInt(m[1], 10);
+      const f = item.inlineMath && item.inlineMath[mi];
+      const el = item.el.querySelector('.katex-inline[data-mi="' + mi +
+        '"], .mathbox.inline[data-mi="' + mi + '"], .mspan[data-mi="' + mi + '"]') || item.el;
+      if (f && item.sents && item.sents.length)
+        setSelection([{ item, si: sentOf(item, f.a) }], false, el, formulaTargetFromEl(el) ||
+          { kind: "formula", key: k, el, latex: f.latex || "", mi, item, inline: true, pi: item.pi });
+      else if (item.el) setTargetSelection({ kind: "formula", key: item.id, el: item.el, item, pi: item.pi });
+      return el;
+    }
+    if (p.si >= 0 && item.sents && item.sents[p.si]) { selectSentence(item, p.si); return item.el; }
+    const tableEl = item.el && item.el.querySelector(".ultable, .sytable, .lctable");
+    if (tableEl) {
+      setTargetSelection({ kind: "table", key: item.id, el: tableEl, item, pi: item.pi });
+      return tableEl;
+    }
+    const mb = item.el && item.el.querySelector(".mathbox");
+    if (mb) {
+      setTargetSelection({ kind: "formula", key: item.id, el: mb, item, pi: item.pi,
+                           latex: mb.dataset.latex || item.latex || "", block: true });
+      return mb;
+    }
+    if (item.el) {
+      setTargetSelection({ kind: "formula", key: item.id, el: item.el, item, pi: item.pi,
+                           latex: item.latex || "", block: true });
+      return item.el;
+    }
+    return null;
+  }
   let relatedFlashTimer = 0;
   function flashRelatedBlock(id) {
     const item = findItem(id);
@@ -131,12 +199,13 @@
      · placeBar / updateBar / hideBar 来自后面的《浮动工具条》段，装配这一刻还在
        TDZ → 包一层转发，等真正调用时再去读。 */
   const { selCount, selAnchor, selItems, selKeys, isSelRef, refsBetween, pageOfItem,
-          setSelection, clearSelection, selectSentence, refreshSelectionVisual,
-          attachFormulaBoxes, applySelRanges } = R2Selection({
+          setSelection, setTargetSelection, clearSelection, selectSentence, refreshSelectionVisual,
+          attachFormulaBoxes, applySelRanges, formulaTargetFromEl } = R2Selection({
     get DOC() { return DOC; },
     get sel() { return sel; }, set sel(v) { sel = v; },
     findItem, itemById, lineOfChar, pages, pagesEl, GZ, unit,
     paintFormulaMarks, rebuildItem, sentKey, sentOf, sentRange, setAnnoRanges,
+    registerNoteHost, noteHostOf,
     placeBar: (...a) => placeBar(...a),
     updateBar: (...a) => updateBar(...a),
     hideBar: (...a) => hideBar(...a),
@@ -245,6 +314,10 @@
         paintFormulaHl(box, color);
         box.classList.toggle("formula-sel",
           selected || !!(sel && sel.formulaBox === box));
+        // 公式本身带笔记：描一圈红边（对应「公式笔记」，与句子下划线同一套观感）
+        const nk = box._noteKey;
+        if (nk) box.classList.toggle("hasnote",
+          (anno.notes || []).some(n => n && n.block_id === nk));
       }
     }
   }
@@ -354,6 +427,8 @@
 
     for (const im of pg.images || []) {
       const div = el("div", "img");
+      const noteKey = "@img:" + pi + ":" + im.file;
+      div.dataset.noteKey = noteKey;
       Object.assign(div.style, {
         left: im.x * S + "px", top: im.y * S + "px",
         width: im.w * S + "px", height: im.h * S + "px",
@@ -363,13 +438,28 @@
       img.src = im.cache_key ? imageUrl + "?v=" + encodeURIComponent(im.cache_key) : imageUrl;
       img.alt = im.class_name || "Figure";
       div.appendChild(img);
+      /* 图片笔记宿主：与文字块同一套 .exp / .nbox 约定（布局、卡片渲染、并排/内嵌都复用）。
+         .exp 在 .img 内绝对定位，top = 图片高度，卡片自然落在图片下方 / 右侧批注栏。 */
+      const imgH = im.h * S;
+      const exp = el("div", "exp");
+      exp.style.top = imgH + "px";
+      const nbox = el("div", "nbox");
+      nbox.hidden = true;
+      nbox.addEventListener("click", e => e.stopPropagation());
+      exp.appendChild(nbox);
+      div.appendChild(exp);
       pageEl.appendChild(div);
-      items.push({
+      const imgItem = {
         kind: "img", el: div, x: im.x * S, y: im.y * S,
-        w: im.w * S, h: im.h * S,
+        w: im.w * S, h: imgH, contentH: imgH,
+        pi, file: im.file, imgClass: im.class_name || "",
+        noteKey, exp, nbox, shift: 0, expH: 0,
         surya, syShift: surya ? 0 : undefined,
         unlimited, ulShift: unlimited ? 0 : undefined,
-      });
+      };
+      items.push(imgItem);
+      registerNoteHost(noteKey, imgItem);
+      extraNoteHosts.push(imgItem);
     }
 
     for (const t of pg.texts || []) {
@@ -431,9 +521,8 @@
       const pg = pages[pi];
       if (!pg) continue;
       for (const it of pg.items) {
-        if (it.kind !== "blk") continue;
-        if (notesOfBlock(it).length) notes = true;
-        if (paraMode && showZhOn && zh[it.id]) openTrans(it);
+        if (it.nbox && notesOfBlock(it).length) notes = true;   // 文字块/图片/公式块都要查
+        if (it.kind === "blk" && paraMode && showZhOn && zh[it.id]) openTrans(it);
       }
     }
     if (notes) renderAllNotes();              // 没笔记的页不用重建整份笔记 DOM
@@ -573,6 +662,8 @@
     pagesEl.textContent = "";
     pages.length = 0;
     Object.keys(itemById).forEach(k => delete itemById[k]);
+    noteHosts.clear();
+    extraNoteHosts.length = 0;
     ordSeq = 0;
     sel = null; hideBar();
 
@@ -728,6 +819,8 @@
     syncExp: (...a) => syncExp(...a),
     selTransMathLatex: (...a) => selTransMathLatex(...a),
     closeAllTrans: (...a) => closeAllTrans(...a), openNoteEditor: (...a) => openNoteEditor(...a),
+    openFormulaNoteEditor: (...a) => openFormulaNoteEditor(...a),
+    addAiContext: (...a) => addAiContext(...a),
     get sel() { return sel; },
     get anno() { return anno; }, set anno(v) { anno = v; },
     get selTransList() { return selTransList; },
@@ -763,14 +856,24 @@
       const rg = sentRange(item, p.si);
       ranges.push({ a: rg.a, b: rg.b, cls: ["hl"], hl: c && c.color });
     }
-    // 笔记句子加下划线
+    // 笔记句子加下划线；行内公式笔记（`#m<mi>`）给公式所在字符区间也加同一条下划线
+    // （ulInlineMath / suryaInlineMath 会把 `hasnote` class 搬到 `.katex-inline` 宿主上）
     const noteKeys = new Set();
     for (const x of anno.notes || []) noteKeys.add(x.block_id);
     for (const key of noteKeys) {
       const p = keyParts(key);
-      if (p.id !== item.id || p.si < 0 || p.si >= item.sents.length) continue;
-      const rg = sentRange(item, p.si);
-      ranges.push({ a: rg.a, b: rg.b, cls: ["hasnote"] });
+      if (p.id !== item.id) continue;
+      if (p.si >= 0 && p.si < item.sents.length) {
+        const rg = sentRange(item, p.si);
+        ranges.push({ a: rg.a, b: rg.b, cls: ["hasnote"] });
+        continue;
+      }
+      const m = /^m(\d+)$/.exec(p.sub || "");
+      if (m && item.inlineMath) {
+        const f = item.inlineMath[parseInt(m[1], 10)];
+        // hasnote-math：区分“公式自己的笔记”（50% 红色，悬停变实），句子笔记里的公式仍用 hasnote
+        if (f && f.b > f.a) ranges.push({ a: f.a, b: f.b, cls: ["hasnote", "hasnote-math"] });
+      }
     }
     item.markerRanges = ranges;
   }
@@ -936,15 +1039,20 @@
      · sel / DOC —— 段内只读，给 getter；
      · canWrite / renderTocAi 声明在**本段之后**（共享权限段 / AI 段装配处），
        装配这一刻还在 TDZ，所以包一层转发，等真正调用时再去读。 */
-  const { notesOfBlock, notesCount, renderAllNotes, openNoteEditor, refreshSideList,
-          openSidePanel, jumpToNoteId } = R2Notes({
+  const { notesOfBlock, notesCount, renderAllNotes, openNoteEditor, openFormulaNoteEditor,
+          refreshSideList, openSidePanel, jumpToNoteId } = R2Notes({
     $, itemById, docId, toScrollDelta, inkCache,
     keyParts, relayoutAll, placeBar, updateBar, relayoutPage, needWrite, findItem,
     sentKey, sentenceText, noteOf, selCount, selAnchor, isSelRef, pageOfItem,
+    noteHostOf, pageOfBlockId, selectNoteKey,
+    extraNoteHosts: () => extraNoteHosts,
     render, renderHmenuSwatches, setAnnoRanges, rebuildItem, selectSentence, syncExp,
+    // 笔记正文里的行内数学（$…$ / \(…\)）：KaTeX 懒加载三件套，来自 r2-math.js
+    renderInlineMath, katexReady, ensureKatex,
     canWrite: (...a) => canWrite(...a),
     // 逐页加载：笔记所在页还没建时，先把那一页补上再跳（函数声明，已提升）
     ensureBlockLoaded: (...a) => ensureBlockLoaded(...a),
+    ensurePage: (...a) => ensurePage(...a),
     renderTocAi: (...a) => renderTocAi(...a),
     markAiStale: (...a) => markAiStale(...a),
     get anno() { return anno; }, set anno(v) { anno = v; },
@@ -992,7 +1100,8 @@
        交给它们就地换成 KaTeX（没加载过则懒加载）。
      原来那段里 AI 自己的状态（aiSummary / aiChat / aiBusyWhat / aiEdit / …）
      随模块一起搬走了，不再占用本文件的作用域。 */
-  const { maybeAutoSummarize, syncAiButtons, jumpToAi, renderTocAi, loadAi, markAiStale } = R2Ai({
+  const { maybeAutoSummarize, syncAiButtons, jumpToAi, renderTocAi, loadAi, markAiStale,
+          addAiContext } = R2Ai({
     $, docId, findItem, keyParts, pageOfItem, needWrite,
     canWrite: (...a) => canWrite(...a),
     scrollToPage, flashRelatedBlock, jumpToNoteId, openSidePanel, refreshSideList, layoutAi,

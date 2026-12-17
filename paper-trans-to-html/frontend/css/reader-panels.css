@@ -399,8 +399,27 @@ body.ai-split-dragging * { cursor: col-resize !important; user-select: none !imp
   display: flex; gap: 8px; align-items: flex-end; padding: 10px;
   border-top: 1px solid var(--line); background: var(--bg-soft);
 }
+.ai-composer { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+/* 「加入会话」的选中内容小块（类 VS Code Copilot 输入框里的引用 chip） */
+.ai-ctx {
+  display: flex; flex-wrap: wrap; gap: 5px; padding: 0 1px;
+  max-height: 78px; overflow-y: auto;
+}
+.ai-ctx[hidden] { display: none; }
+.ai-ctx-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 240px;
+  padding: 2px 5px 2px 7px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--accent-soft); color: var(--ink); font-size: .88em; line-height: 1.55;
+}
+.ai-ctx-ic { flex: none; color: var(--accent); font-size: .92em; line-height: 1; }
+.ai-ctx-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ctx-x {
+  flex: none; border: 0; background: transparent; color: var(--mut);
+  font-size: 1.05em; line-height: 1; padding: 0 2px; border-radius: 4px; cursor: pointer;
+}
+.ai-ctx-x:hover { background: var(--line); color: var(--ink); }
 .ai-send textarea {
-  flex: 1; resize: vertical; min-height: 44px; max-height: 160px; padding: 8px 10px;
+  width: 100%; flex: none; resize: vertical; min-height: 44px; max-height: 160px; padding: 8px 10px;
   font-family: inherit; font-size: 1.04em; color: var(--ink); line-height: 1.6;
   border: 1px solid var(--line); border-radius: 9px; background: var(--field-bg); outline: none;
 }

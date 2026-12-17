@@ -32,6 +32,8 @@
 /* ---------- 表单控件（登录页 / 设置弹窗共用） ---------- */
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .field > label { font-size: 13px; color: var(--mut); }
+/* 标签右侧的括号说明（如「模型（该服务商的模型名）」）：跟标签同一行、字号小一号 */
+.field > label .hint { margin-left: 2px; font-weight: 400; line-height: 1.4; }
 .field input[type=text], .field input[type=password], .field input:not([type]),
 .field select, .field input[type=url] {
   width: 100%; padding: 9px 11px; font-size: 14px; color: var(--ink);
@@ -132,6 +134,20 @@
 .tab:hover { background: var(--bg-soft); color: var(--ink); }
 .tab.on { color: var(--accent); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
 .tabs.form-tabs { padding: 0; margin-bottom: 14px; }   /* 登录卡片里的页签：占满整行、不要额外内边距 */
+
+/* 设置弹窗（#llmModal）：宽度加宽到默认 440 的 1.1 倍（484px），
+   并让「配置名称 / 模型」并排一行——少一行字段，高度也随之变短。 */
+.modal-card.llm-card { max-width: 484px; }
+.modal-card.llm-card .field { margin-bottom: 10px; }
+.modal-card.llm-card .sep-line { margin: 0 0 12px; }
+/* 同一行的两个字段：等宽并排（只剩一个可见时——如 Google 免费兜底隐藏「模型」——
+   可见那个自动撑满整行） */
+.field-row { display: flex; gap: 12px; align-items: flex-start; }
+.field-row > .field { flex: 1 1 0; min-width: 0; margin-bottom: 10px; }
+@media (max-width: 420px) {
+  .field-row { flex-direction: column; gap: 0; }
+  .field-row > .field { flex: none; width: 100%; }
+}
 
 /* LLM 多套配置（最多 3 套，可切换） */
 .sep-line { height: 1px; background: var(--line); margin: 2px 0 14px; }

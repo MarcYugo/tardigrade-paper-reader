@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import runtime
-from .factories import llm_for
+from .factories import llm_for_async
 
 
 log = logging.getLogger("uvicorn.error")
@@ -22,7 +22,8 @@ def start_agent_comm() -> None:
     try:
         from ..agents.skills.agent_comm import start_auto
         runtime.comm = start_auto(store=runtime.store, auth=runtime.auth,
-                                  settings=runtime.settings, llm_factory=llm_for)
+                                  settings=runtime.settings,
+                                  llm_factory=llm_for_async)
     except Exception as exc:              # 通信桥坏了也不能连带主服务起不来
         log.warning("通信桥自动启动失败（不影响主服务）：%s", exc)
 

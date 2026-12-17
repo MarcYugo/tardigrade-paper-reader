@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from backend.agents.skills.ai_read import (add_summary_item, locate_page,
                                          locate_text_block, reply_agent_stream)
-from backend.ai_read import notes_fingerprint
+from backend.ai_read import chat_payload, notes_fingerprint
 from backend.records import Store, anno_with_authors
 from backend.agents.llm import probe_llm
 from backend.translate import Translator
@@ -258,9 +258,11 @@ class AiAgentNotesTest(unittest.TestCase):
 
         def fake_post(body):
             requests.append(body)
-            return {"choices": [{"message": {"content": "Done"}}]}
+            return {"object": "response", "status": "completed",
+                    "output": [{"type": "message", "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Done"}]}]}
 
-        translator.llm.post_chat_payload = fake_post
+        translator.llm.post_responses = fake_post
         translator.chat_completion("system", [
             {"role": "user", "content": "save a note"},
             {"role": "assistant", "content": None, "tool_calls": [
@@ -268,15 +270,20 @@ class AiAgentNotesTest(unittest.TestCase):
                  "function": {"name": "add_note_to_summary", "arguments": "{}"}},
             ]},
             {"role": "tool", "tool_call_id": "call-1", "content": '{"ok":true}'},
-        ], tools=[{"type": "function"}])
+        ], tools=[{"type": "function",
+                   "function": {"name": "add_note_to_summary",
+                                "parameters": {"type": "object"}}}])
 
-        self.assertEqual(
-            [message["role"] for message in requests[0]["messages"]],
-            ["system", "user", "assistant", "tool"],
-        )
-        self.assertEqual(requests[0]["messages"][2]["tool_calls"][0]["id"], "call-1")
-        self.assertEqual(requests[0]["messages"][3]["tool_call_id"], "call-1")
-        self.assertIn("tools", requests[0])
+        body = requests[0]
+        self.assertEqual(body["instructions"], "system")
+        self.assertEqual(body["input"][0], {"role": "user", "content": "save a note"})
+        self.assertEqual(body["input"][1], {
+            "type": "function_call", "call_id": "call-1",
+            "name": "add_note_to_summary", "arguments": "{}"})
+        self.assertEqual(body["input"][2], {
+            "type": "function_call_output", "call_id": "call-1",
+            "output": '{"ok":true}'})
+        self.assertEqual(body["tools"][0]["name"], "add_note_to_summary")
 
     def test_chat_completion_uses_bearer_authentication_header(self):
         translator = Translator({"backend": "openai", "api_key": "test-key"})
@@ -286,13 +293,16 @@ class AiAgentNotesTest(unittest.TestCase):
 
             @staticmethod
             def json():
-                return {"choices": [{"message": {"content": "ok"}}]}
+                return {"object": "response", "status": "completed",
+                        "output": [{"type": "message", "role": "assistant",
+                                    "content": [{"type": "output_text", "text": "ok"}]}]}
 
         with patch("backend.agents.llm.httpx.post", return_value=FakeResponse()) as post:
-            translator.llm.post_chat_payload({"model": "test"})
+            translator.llm.post_responses({"model": "test"})
 
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"],
                          "Bearer test-key")
+        self.assertTrue(post.call_args.args[0].endswith("/responses"))
 
     def test_llm_connection_probe_uses_bearer_authentication_header(self):
         class FakeResponse:
@@ -303,6 +313,7 @@ class AiAgentNotesTest(unittest.TestCase):
 
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"],
                          "Bearer test-key")
+        self.assertTrue(post.call_args.args[0].endswith("/responses"))
 
     def test_translator_streams_text_and_reassembles_tool_call_arguments(self):
         translator = Translator({"backend": "openai", "api_key": "test-key"})
@@ -318,8 +329,12 @@ class AiAgentNotesTest(unittest.TestCase):
                 return False
 
             def iter_lines(self):
-                yield 'data: {"choices":[{"delta":{"content":"Saving ","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"add_note_to_summary","arguments":"{\\"text\\":"}}]}}]}'
-                yield 'data: {"choices":[{"delta":{"content":"note","tool_calls":[{"index":0,"function":{"arguments":"\\"hello\\"}"}}]}}]}'
+                yield 'data: {"type":"response.output_text.delta","delta":"Saving "}'
+                yield 'data: {"type":"response.output_text.delta","delta":"note"}'
+                yield 'data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc-1","call_id":"call-1","name":"add_note_to_summary","arguments":""},"output_index":0}'
+                yield 'data: {"type":"response.function_call_arguments.delta","item_id":"fc-1","delta":"{\\"text\\":"}'
+                yield 'data: {"type":"response.function_call_arguments.delta","item_id":"fc-1","delta":"\\"hello\\"}"}'
+                yield 'data: {"type":"response.function_call_arguments.done","item_id":"fc-1","arguments":"{\\"text\\":\\"hello\\"}"}'
                 yield "data: [DONE]"
 
         def fake_stream(*args, **kwargs):
@@ -328,7 +343,10 @@ class AiAgentNotesTest(unittest.TestCase):
 
         with patch("backend.agents.llm.httpx.stream", side_effect=fake_stream):
             events = list(translator.chat_completion_stream(
-                "system", [{"role": "user", "content": "save"}], tools=[{"type": "function"}]))
+                "system", [{"role": "user", "content": "save"}],
+                tools=[{"type": "function",
+                        "function": {"name": "add_note_to_summary",
+                                     "parameters": {"type": "object"}}}]))
 
         self.assertEqual(stream_calls[0]["headers"]["Authorization"], "Bearer test-key")
         self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), "Saving note")
@@ -336,6 +354,66 @@ class AiAgentNotesTest(unittest.TestCase):
         self.assertEqual(completion["tool_calls"][0]["id"], "call-1")
         self.assertEqual(completion["tool_calls"][0]["function"]["arguments"],
                          '{"text":"hello"}')
+
+
+class ChatPayloadImagesTest(unittest.TestCase):
+    PNG = "data:image/png;base64,AAAA"
+
+    def test_labeled_paper_images_become_context_message(self):
+        system, msgs = chat_payload(
+            title="Paper", notes=[], summary=None, history=[],
+            message="图里画了什么？", article="【第 1 页】hello",
+            images=[{"url": self.PNG,
+                     "label": "第 1 页 · Figure · p001_i001.png · 图注：Figure 1"}])
+        self.assertIn("论文正文", system)
+        self.assertEqual(msgs[0]["role"], "user")
+        parts = msgs[0]["content"]
+        self.assertIn("论文配图（共 1 张）", parts[0]["text"])
+        self.assertEqual(parts[1], {"type": "text",
+                                    "text": "第 1 页 · Figure · p001_i001.png · 图注：Figure 1"})
+        self.assertEqual(parts[2], {"type": "image_url",
+                                    "image_url": {"url": self.PNG}})
+        self.assertEqual(msgs[-1], {"role": "user", "content": "图里画了什么？"})
+
+    def test_unlabeled_images_stay_on_question(self):
+        _, msgs = chat_payload(
+            title="Paper", notes=[], summary=None, history=[],
+            message="看图", images=[self.PNG])
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["images"], [self.PNG])
+
+    def test_no_images_keeps_plain_user_message(self):
+        _, msgs = chat_payload(title="Paper", notes=[], summary=None,
+                               history=[], message="你好")
+        self.assertEqual(msgs, [{"role": "user", "content": "你好"}])
+
+
+class AiPaperImagesTest(unittest.TestCase):
+    def test_paper_images_carry_page_and_caption_labels(self):
+        from backend.server.api import ai as ai_api
+
+        class FakeStore:
+            def get_image(self, doc_id, fname):
+                return b"PNGDATA"
+
+        doc = {"pages": [{
+            "images": [{"file": "p001_i001.png", "class_name": "Figure",
+                        "x": 0, "y": 0, "w": 10, "h": 10}],
+            "texts": [{"kind": "caption", "text": "Figure 1: demo",
+                       "x": 0, "y": 12, "w": 10, "h": 2}],
+        }]}
+        with patch.object(ai_api.runtime, "store", FakeStore()):
+            rows = ai_api._ai_paper_images("doc", doc)
+
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["url"].startswith("data:image/png;base64,"))
+        self.assertIn("第 1 页", rows[0]["label"])
+        self.assertIn("Figure 1: demo", rows[0]["label"])
+
+    def test_paper_images_empty_without_documents(self):
+        from backend.server.api import ai as ai_api
+
+        self.assertEqual(ai_api._ai_paper_images("doc", {}), [])
 
 
 if __name__ == "__main__":

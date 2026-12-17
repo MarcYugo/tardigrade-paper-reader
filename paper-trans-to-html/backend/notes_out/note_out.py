@@ -34,6 +34,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime
 import json
@@ -275,7 +276,7 @@ def _plain_block(section: str, block: dict) -> dict:
 
 
 def build_fulltext(sections: dict, *, limit_chars: int = 0) -> dict:
-    """整篇论文的**纯文本**：按 标题 → 首页信息 → 摘要 → 正文 → 参考文献 → 附录 拼接。
+    r"""整篇论文的**纯文本**：按 标题 → 首页信息 → 摘要 → 正文 → 参考文献 → 附录 拼接。
 
     * `text`：所有段落用空行连起来的完整正文（**没有任何 bbox / 坐标**）；
     * `paragraphs`：逐段 `{section, id, page, kind, label, text}`（同样不含几何）；
@@ -814,13 +815,16 @@ def _block_map(doc: dict) -> dict[str, tuple[int, str]]:
 
 
 def _split_sentence_key(key: str) -> tuple[str, int]:
-    """`"p0b3#1"` → `("p0b3", 1)`；不是句子 key 时 `si=-1`（与前端 `keyParts` 同口径）。"""
+    """`"p0b3#1"` → `("p0b3", 1)`；行内公式 key `"p0b3#m2"` → `("p0b3", -1)`；
+    不是句子 key 时 `si=-1`（与前端 `keyParts` 同口径）。"""
     text = str(key or "")
     pos = text.rfind("#")
     if pos > 0:
         suffix = text[pos + 1:]
         if suffix.isdigit():
             return text[:pos], int(suffix)
+        if suffix.startswith("m") and suffix[1:].isdigit():
+            return text[:pos], -1
     return text, -1
 
 
@@ -852,9 +856,67 @@ def build_notes(anno: dict | None, doc: dict, rec: dict | None = None) -> dict:
     block_map = _block_map(doc)
     anno = anno or {}
 
+    # 块原文：行内公式笔记（"块id#m<mi>"）要按 math 下标取 LaTeX
+    blocks_raw: dict[str, tuple[int, dict]] = {}
+    for page_no, page in enumerate((doc or {}).get("pages") or [], start=1):
+        if not isinstance(page, dict):
+            continue
+        for block in page.get("texts") or []:
+            if isinstance(block, dict):
+                bid = str(block.get("id") or "")
+                if bid:
+                    blocks_raw[bid] = (page_no, block)
+
+    def _page_at(pi: int) -> dict:
+        pages = (doc or {}).get("pages") or []
+        return pages[pi] if 0 <= pi < len(pages) and isinstance(pages[pi], dict) else {}
+
     def resolve(block_id: str) -> tuple[str, int, int, str]:
-        base, si = _split_sentence_key(block_id)
+        key = str(block_id or "")
+        # 图片笔记：@img:<页下标>:<文件>
+        if key.startswith("@img:"):
+            parts = key.split(":", 2)
+            try:
+                page_no = int(parts[1]) + 1
+            except Exception:
+                page_no = 0
+            file = parts[2] if len(parts) > 2 else ""
+            cls = ""
+            for im in (_page_at(page_no - 1).get("images") or []) if page_no else []:
+                if isinstance(im, dict) and str(im.get("file") or "") == file:
+                    cls = _norm(im.get("class_name"))
+                    break
+            label = "图片" + (f"（{cls}）" if cls else "")
+            return key, -1, page_no, label
+        # 页面级公式框笔记：@fb:<页下标>:<boxId>
+        if key.startswith("@fb:"):
+            parts = key.split(":", 2)
+            try:
+                page_no = int(parts[1]) + 1
+            except Exception:
+                page_no = 0
+            box_id = parts[2] if len(parts) > 2 else ""
+            latex = ""
+            for fb in (_page_at(page_no - 1).get("formula_boxes") or []) if page_no else []:
+                if isinstance(fb, dict) and str(fb.get("id") or "") == box_id:
+                    latex = _norm(fb.get("latex"))
+                    break
+            return key, -1, page_no, (f"${latex}$" if latex else "公式")
+        base, si = _split_sentence_key(key)
         page, text = block_map.get(base, (0, ""))
+        m = re.search(r"#m(\d+)$", key)
+        if m:
+            mi = int(m.group(1))
+            raw = blocks_raw.get(base)
+            latex = ""
+            if raw:
+                page, block = raw
+                math = block.get("math") or []
+                if 0 <= mi < len(math) and isinstance(math[mi], dict):
+                    latex = _norm(math[mi].get("latex"))
+            if latex:
+                return base, -1, page, f"${latex}$"
+            return base, -1, page, _sentence_at(text, -1)
         return base, si, page, _sentence_at(text, si)
 
     sentence_notes: list[dict] = []
@@ -1264,6 +1326,76 @@ def export_paper(*, doc: dict, rec: dict | None = None, anno: dict | None = None
     mode = str(mode or "mechanical").strip().lower()
     if mode not in MODES:
         raise ValueError("导出模式只能是 mechanical 或 agent")
+    parts = _prepare_export(
+        doc=doc, rec=rec, anno=anno, username=username, store=store,
+        doc_id=doc_id, images_dir=images_dir, with_fulltext=with_fulltext,
+        with_images=with_images, fulltext_limit=fulltext_limit,
+        image_budget_mb=image_budget_mb, image_max_mb=image_max_mb,
+        max_images=max_images)
+    report = parts["report"]
+    if mode == "agent":
+        if llm is None:
+            raise ValueError("Agent 导出需要可用的 LLM（请在设置里配置 OpenAI 兼容服务）")
+        from ..agents.skills.note_out import run_note_out_agent
+        # 参考文献核验很慢（整张列表联网查）：把核验结论按论文落库缓存，
+        # 下次导出直接复用，只补查没结论的那几条。
+        ai_report = run_note_out_agent(
+            llm, paper=parts["paper"], sections=parts["sections"],
+            notes=parts["notes_data"], instructions=instructions,
+            scholar=scholar, store=store,
+            doc_id=doc_id or str(parts["paper"].get("id") or ""),
+            refresh_ref_cache=refresh_references)
+        report = merge_agent_report(report, ai_report)
+    return _assemble_export(parts, rec=rec, report=report, mode=mode)
+
+
+async def export_paper_async(*, doc: dict, rec: dict | None = None,
+                             anno: dict | None = None,
+                             mode: str = "mechanical", llm: LlmClient | None = None,
+                             username: str = "", instructions: str = "",
+                             scholar: dict | None = None,
+                             store=None, doc_id: str = "",
+                             images_dir: str | Path | None = None,
+                             with_fulltext: bool = True, with_images: bool = False,
+                             fulltext_limit: int = 0,
+                             image_budget_mb: float = 24.0, image_max_mb: float = 4.0,
+                             max_images: int = 60,
+                             refresh_references: bool = False) -> dict:
+    """`export_paper()` 的异步版：Agent 导出走异步 LLM，不占工作线程。
+
+    机械数据的准备（分节 / 配图 / 报告）同步且可能读写 GridFS，放到工作线程；
+    Agent 技能内部 LLM 请求全部异步（受 `LLM_ASYNC_MAX_CONCURRENCY` 限制）。
+    """
+    mode = str(mode or "mechanical").strip().lower()
+    if mode not in MODES:
+        raise ValueError("导出模式只能是 mechanical 或 agent")
+    parts = await asyncio.to_thread(
+        _prepare_export, doc=doc, rec=rec, anno=anno, username=username,
+        store=store, doc_id=doc_id, images_dir=images_dir,
+        with_fulltext=with_fulltext, with_images=with_images,
+        fulltext_limit=fulltext_limit, image_budget_mb=image_budget_mb,
+        image_max_mb=image_max_mb, max_images=max_images)
+    report = parts["report"]
+    if mode == "agent":
+        if llm is None:
+            raise ValueError("Agent 导出需要可用的 LLM（请在设置里配置 OpenAI 兼容服务）")
+        from ..agents.skills.note_out import run_note_out_agent_async
+        ai_report = await run_note_out_agent_async(
+            llm, paper=parts["paper"], sections=parts["sections"],
+            notes=parts["notes_data"], instructions=instructions,
+            scholar=scholar, store=store,
+            doc_id=doc_id or str(parts["paper"].get("id") or ""),
+            refresh_ref_cache=refresh_references)
+        report = merge_agent_report(report, ai_report)
+    return _assemble_export(parts, rec=rec, report=report, mode=mode)
+
+
+def _prepare_export(*, doc: dict, rec: dict | None, anno: dict | None,
+                    username: str, store, doc_id: str, images_dir,
+                    with_fulltext: bool, with_images: bool, fulltext_limit: int,
+                    image_budget_mb: float, image_max_mb: float,
+                    max_images: int) -> dict:
+    """机械导出部分（同步、纯数据；异步版放到工作线程里调）。"""
     paper = _paper_meta(doc, rec, username=username, store=store, doc_id=doc_id)
     sections = build_sections(doc, title=paper["title"])
     notes_data = build_notes(anno, doc, rec)
@@ -1290,35 +1422,31 @@ def export_paper(*, doc: dict, rec: dict | None = None, anno: dict | None = None
                                      figures=figures,
                                      reference_check=reference_check,
                                      code_links=code_links)
-    if mode == "agent":
-        if llm is None:
-            raise ValueError("Agent 导出需要可用的 LLM（请在设置里配置 OpenAI 兼容服务）")
-        from ..agents.skills.note_out import run_note_out_agent
-        # 参考文献核验很慢（整张列表联网查）：把核验结论按论文落库缓存，
-        # 下次导出直接复用，只补查没结论的那几条。
-        ai_report = run_note_out_agent(
-            llm, paper=paper, sections=sections, notes=notes_data,
-            instructions=instructions, scholar=scholar,
-            store=store, doc_id=doc_id or str(paper.get("id") or ""),
-            refresh_ref_cache=refresh_references)
-        report = merge_agent_report(report, ai_report)
+    return {"paper": paper, "sections": sections, "notes_data": notes_data,
+            "fulltext": fulltext, "figures": figures,
+            "reference_check": reference_check, "code_links": code_links,
+            "report": report}
+
+
+def _assemble_export(parts: dict, *, rec: dict | None, report: dict,
+                     mode: str) -> dict:
     out = {
         "format": EXPORT_FORMAT,
         "version": EXPORT_VERSION,
         "exported_at": _now(),
         "mode": mode,
-        "paper": paper,
-        "sections": sections,
-        "code_links": code_links,
-        "reference_check": reference_check,
-        "notes": notes_data,
+        "paper": parts["paper"],
+        "sections": parts["sections"],
+        "code_links": parts["code_links"],
+        "reference_check": parts["reference_check"],
+        "notes": parts["notes_data"],
         "ai_summary": build_ai_summary(rec),
         "report": report,
     }
-    if fulltext is not None:
-        out["fulltext"] = fulltext
-    if figures is not None:
-        out["figures"] = figures
+    if parts["fulltext"] is not None:
+        out["fulltext"] = parts["fulltext"]
+    if parts["figures"] is not None:
+        out["figures"] = parts["figures"]
     return out
 
 
@@ -1346,5 +1474,5 @@ __all__ = [
     "build_sections", "build_fulltext", "build_figures", "check_references",
     "build_notes", "build_mechanical_report", "merge_agent_report",
     "build_ai_summary", "paper_authors",
-    "export_paper", "to_json", "export_filename",
+    "export_paper", "export_paper_async", "to_json", "export_filename",
 ]

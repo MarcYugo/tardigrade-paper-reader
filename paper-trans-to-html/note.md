@@ -18,14 +18,18 @@
    - 窗口尺寸 / 缩放 / 批注栏开关引起的重排**不会收起已展开的译文卡与所选句译文**，选中句子也会保留；
    - 支持“翻译本页 / 翻译全文”（批量、可取消、结果缓存，避免重复计费）；
    - “显示译文”总开关可一次展开/收起全部已知译文；译文只在需要时显示。
-5. **句子级标注与笔记**：
+5. **标注与笔记（句子 / 图片 / 公式 / 表格）**（2026-12-17 更新）：
    - 点击/选中一句话即可对其**整句高亮**：调色盘共 **6 色** —— 3 个默认色（黄/绿/粉）+ **3 个自定义色**（点调色盘下方色块用取色器自由设定）；自定义色**随账号存在数据库里**（`users.prefs`，与账号密码同一份记录），换账号会各用各的，不会串；同色再点或“清除高亮”可取消；
    - **支持多句选择**：在正文上**按住左键拖拽**（或 Shift+点击扩展）即可一次选中连续多句，跨段落/跨页都行；工具条会显示“已选 N 句”，此时：`标注` 一次给所有选中句上色（全部同色时再点同色 = 整段取消）、`复制` 复制整段文字、`翻译所选句子` **只翻译选中的句子**（不整段翻译，详见上方「翻译」）、`笔记` 挂在所选第 1 句上；
+   - **图片 / 公式 / 表格也能写笔记**：点击图片、整块公式（`.mathbox`）或表格（`.ultable` / `.sytable` / `.lctable`）会以对象形式选中（蓝色描边），工具条给出「笔记」入口；点击行内公式（`.katex-inline[data-mi]` / `.mathbox.inline`）与页面公式框（`.fbox`）仍选中所在句，工具条额外出现「公式笔记」按钮。笔记 key：句子 `块id#句号`、行内公式 `块id#m<下标>`、整块公式/表格 `块id`、图片 `@img:<页下标>:<文件名>`、页面公式框 `@fb:<页下标>:<boxId>`；
+   - **对象笔记卡片与侧栏**：图片笔记 / 公式笔记 / 表格笔记复用同一套内嵌卡片与右侧批注栏布局，标题区显示「🖼️ 图片笔记 / 🧮 公式笔记 / 📊 表格笔记」+ 摘要（图片类别 / 公式 LaTeX / 表格首行），右侧笔记栏来源显示「第 N 页 · 图片 · Chart / 公式：$…$ / 表格：…」，支持定位、编辑、删除；AI 笔记上下文与笔记导出（`build_notes`）同样识别这些对象笔记；
+   - **对象笔记标注样式**：图片 / 整块公式 / 页面公式框 / 表格的标注框为 **2px 酒红色虚线、默认 50% 透明度**（`rgba(168, 50, 79, .5)`），鼠标悬停在对象本身或对应笔记卡上时变为不透明 `rgb(168, 50, 79)`；行内公式笔记用同色 `2px dashed` 下划线（默认 50%，悬停变实）；
    - 笔记细化到**句子**，卡片默认贴在**页面右侧**、与对应句子**同一高度**（不占版面、不把正文顶下去），一眼就能左右对照；卡片内可随时编辑/删除（`Ctrl+Enter` 保存、`Esc` 取消）；
    - 同一页多条笔记会自动上下避让、互不遮挡；有笔记时会**给页面右侧预留批注栏**：窗口够宽则页面保持原尺寸整体左移，窗口不够宽则页面等比缩到适配宽度（顶部比例标签显示的是**实际**渲染比例），保证总能并排；只有极窄窗口（可用宽 < 520px）或打开了“全部笔记”抽屉时才回到句子下方内嵌；
    - 卡片字号跟随页面渲染比例缩放（`--page-scale`，夹在 0.78~1.2 之间），页面缩小时笔记字也跟着变小，观感与正文一致（译文卡同一套比例）；
-   - 正文中该句同时带下划线标记；顶部“显示笔记”总开关可临时隐藏全部笔记卡片；
-   - 顶部“📝 笔记”打开右侧笔记栏：句子笔记可一览/定位，另可创建、编辑、删除不绑定正文的独立笔记；两种笔记均可被 AI 引用。
+   - **笔记正文可渲染 Markdown 与 KaTeX 公式**：内嵌笔记卡片的正文（`.exp .nbody`）用 `r2-md.js` 的 `R2Md.render()` 渲染（标题 / 列表 / 粗体·斜体 / 行内代码 / 代码块 / 引用 / 表格 / 链接…，与 AI 对话同一套规则与 `.md` 样式），再由 `r2-math.js` 的 `renderInlineMath(host, {loose: true})` 把 `$…$` / `\(…\)` / `$$…$$` 就地换成 KaTeX；`loose` 让 `$x=1$` 这种简单公式也渲染（不被防货币启发式跳过）；KaTeX 懒加载，加载完自动重画全部笔记并重排版式，加载失败保持纯文本；编辑框占位提示已注明“支持 Markdown”；
+   - 正文中该句同时带下划线标记；行内公式笔记在公式下方带酒红虚线，图片/公式/表格笔记带上述酒红虚线标注框；顶部“显示笔记”总开关可临时隐藏全部笔记卡片；
+   - 顶部“📝 笔记”打开右侧笔记栏：句子 / 图片 / 公式 / 表格笔记均可一览/定位，另可创建、编辑、删除不绑定正文的独立笔记；这些笔记均可被 AI 引用。
 6. **阅读记录**：首页管理全部论文——上传、进度、页数、标注/笔记数、未读/在读/读完状态（可按状态筛选）；进度自动保存（含 `last_pos`：第几页 + 页内比例），再次打开自动回到上次的**精确**位置。阅读页顶栏的**论文名称可以直接点开重命名**（Enter 保存 / Esc 取消 / 点别处即保存），改完首页列表同步显示新名字（名字存在阅读记录与版式文档两处，与解析数据无关；只读共享的论文不能改）。
 7. **数据存 MongoDB**：论文元数据/版式数据/**插图**/高亮/笔记/译文缓存，以及**账号、登录会话、LLM 配置**都落在 MongoDB（集合划分见下方「数据存储」）；连接参数直接读 `mongo_configuration/.env`，不用再配一遍。连不上数据库时自动回退本地 JSON 并在页面提示，点「重试连接」可热切回（不用重启）。插图存在 GridFS（`images.files`/`images.chunks`）：服务重启、重建容器、换机器都不会再丢图，`mongodump` 也能连图一起备走。
 8. **论文数据按账号隔离**：每篇论文记一个 `owner`（上传者），列表/打开/翻译/标注/删除都按当前账号过滤 —— 新账号进去就是**空列表**，只能看到并操作自己上传的论文（别人的论文一律 404，不泄露存在性）。删账号时可选“连它名下的论文一起删”。想看别人的，让对方在首页点「🔗 共享」（见功能 9）。
@@ -45,6 +49,7 @@
     写入/导航前会验证参数与文档权限（只读共享拿不到写权限，导航也只能执行刚确认过的同一目标）。读完（进度 **≥ 95%**）会自动整理笔记（总览 / 主题 / 关联 / 待想清楚 / 下一步），也可手动重新整理；整理、对话都会持久化，笔记更新后会提示摘要过期。需要 OpenAI 兼容的 LLM（Google 免费兜底做不了工具调用）。左边对话、右边整理结果的布局、固定高度与框内滚动、流式对话、Markdown/KaTeX 渲染及可编辑整理结果等原有交互保持不变。
 
     - **读完论文时展示 AI 面板**：对没有精确阅读位置的已读完论文，打开阅读页会展开悬浮 AI 面板；阅读位置仍按上次保存的正文页恢复。
+    - **选中内容加入会话（2026-12-17 新增）**：正文选中句子（单选 / 拖拽多选）、行内公式 / 页面公式框，或点击图片、整块公式、表格时，浮动工具条都提供「加入会话」按钮。点击后所选内容以**小块元素（chip）**出现在 AI 辅助阅读输入框上方（类 VS Code Copilot 的引用块：类型图标 + 摘要文字 + `×` 可移除）：句子按连续片段各成一块，公式为 `$latex$`，图片带「类别 · 第 N 页」（完整描述含页码 / 类别 / 文件名），表格带「表格 · 第 N 页」（内容为解析出的表格文本）；重复内容自动去重，加入后**不会主动展开 AI 面板**（面板本来就开着时聚焦输入框），并会**自动关闭浮动工具条**。发送时小块内容会拼在提问前一起发给 Agent（`【选中内容】…【问题】…`），发送成功后清空；发送失败则把小块和输入文字一并退回输入框。
 
 11. **重排不跳页**：缩放 / 窗口变化 / 目录栏与笔记栏开关都会改变页面尺寸，进而**整页重建**；重建后按「**第几页 + 页内比例**」还原滚动位置，所以目录跳转之后再缩放、拉窗口，都不会被无缘无故弹回「上次读到的那一页」。
 
@@ -53,12 +58,13 @@
     - **高亮改成荧光**：暗色下不用半透明色块，而是「很淡的同色底 + 高亮度霓虹字 + 外发光（`text-shadow`）」，调色盘里的色块也跟着发光——所以暗色下高亮看着像荧光笔。日间仍是原来的半透明底色。
     - 主题**两级存储**：`localStorage` 让首屏由 `<head>` 里一行小脚本先套上 class（不会闪一下白），登录后以**账号偏好**（`/api/prefs` 的 `theme`）为准、跟着账号走。整套配色靠 CSS 变量（`:root` 与 `html.dark` 各一份语义色板），组件里不再写死浅色。
 
-13. **引用跳转（正文引用 ↔ 参考文献）**：正文里的 `[12]` / `[3,5]` / `[10–12]` 以及作者-年份式引用（`[Smith et al., 2020]` 方括号写法与 `(Smith et al., 2020)` 圆括号写法）会变成**可点击的小标记**，点一下**就地弹卡片**显示对应参考文献条目（条目原文 + `定位原文 ↧`（滚到参考文献那一条并闪烁）+ `复制` + 条目带 DOI/arXiv 链接时 `打开链接`），不用再往后翻。数字令牌会展开成编号能对上的全部条目。引用解析按后端分发：PyMuPDF 与 Unlimited-OCR 使用通用内部链接/数字令牌与作者-年份令牌回退逻辑；Surya 独立处理 OCR 块，并可从同一块拆分多条参考文献（编号制、`[作者, 年份]` 标签的作者-年份制，以及**无标签**（行首直接是作者名）的作者-年份制都拆）；数字与作者-年份引用扫描都不依赖 PDF 是否带内部跳转。所有映射均由后端纯本地计算（零 LLM 成本），前端 `r2-refs.js` 按映射打标记、弹卡片。**文献核验**（顶栏「📚 文献核验」，`backend/ref_verify.py`）会再用 Agent 的学术库检索工具链给每条条目查正式链接 / 信任程度 / 核验状态，结果按论文存库，卡片里状态只用图标（`✓` 通过 / `✕` 不通过 / `?` 待核验）。
+13. **引用跳转（正文引用 ↔ 参考文献）**：正文里的 `[12]` / `[3,5]` / `[10–12]`、作者-年份式引用（`[Smith et al., 2020]` 方括号写法与 `(Smith et al., 2020)` 圆括号写法），以及 **Unlimited-OCR 的上标引用**（`^{1,2}` / `^{3}` / `^{4-8}` / `^{[28]}` / `^{5,6,7,\dagger}` 等）会变成**可点击的小标记**，点一下**就地弹卡片**显示对应参考文献条目（条目原文 + `定位原文 ↧`（滚到参考文献那一条并闪烁）+ `复制` + 条目带 DOI/arXiv 链接时 `打开链接`），不用再往后翻。数字令牌与上标令牌都会展开成编号能对上的全部条目。引用解析按后端分发：PyMuPDF 与 Unlimited-OCR 使用通用内部链接/数字令牌/上标令牌与作者-年份令牌回退逻辑；Surya 独立处理 OCR 块，并可从同一块拆分多条参考文献（编号制、`[作者, 年份]` 标签的作者-年份制，以及**无标签**（行首直接是作者名）的作者-年份制都拆）；数字、上标与作者-年份引用扫描都不依赖 PDF 是否带内部跳转。所有映射均由后端纯本地计算（零 LLM 成本），前端 `r2-refs.js` 按映射打标记、弹卡片。**文献核验**（顶栏「📚 文献核验」，`backend/notes_out/ref_verify.py`）会再用 Agent 的学术库检索工具链给每条条目查正式链接 / 信任程度 / 核验状态，结果按论文存库，卡片里状态只用图标（`✓` 通过 / `✕` 不通过 / `?` 待核验）。按钮触发时后端先判断 LLM 是否已配置并测试连通：连通则走新技能 `backend/agents/skills/ref_verify.py`（LLM 提取标题 / 作者 / 年份 / DOI / arXiv，再调 `verify_references` 工具检索 OpenAlex → Crossref → arXiv → 网页搜索）；未配置、测试不通或 Agent 失败则自动回退 `backend/notes_out/ref_verify.py` 的机械提取与检索（启发式解析 + 同一检索层）。弹窗主按钮按状态切换：有待核验条目 →「核验未核验的（N 条）」（`only_pending=true`）；无待核验但有核验不通过 →「核验未通过的文献（N 条）」（`only_failed=true`，只复用已通过的结论，failed / pending 重新联网核验）；全部通过 →「重新核验（全部重查）」（`refresh=true`）；另有「强制重新联网核验」强制全量重查。
     ```mermaid
     flowchart LR
     A[正文引用候选<br>正则扫描] --> C{关联层}
     B[参考文献条目<br>定位+切条] --> C
     C -->|编号/作者-年份 直接映射| D[映射表]
+    C -->|上标编号 直接映射| D
     C -->|PDF 内部链接 权威| D
     C -->|作者-年份 回退匹配| D
     D --> E[GET /api/doc/:id/refs<br>纯本地现算、不缓存]
@@ -70,7 +76,7 @@
 15. **左侧目录栏**：建论文时就把 **PDF 自带书签**存进记录（`toc` / `toc_source="pdf"`，零成本、最准）；PDF 没书签时，首次展开目录会自动让 **LLM 读全文排一份目录**（每页只喂「候选标题行」，省 token，后端 `POST /api/doc/{id}/toc`，需写权限），结果存库、不重复花 token，底部有「重新提取」。点目录项直接跳页，滚动时自动高亮当前小节；目录与笔记栏打开时正文整体右移并自动适宽，不会被盖住。
 
 16. **笔记导出**：分为agent模式和机械导出模式，二者的相同功能点是将文章分为title/abstract/main text/references/appendix，但是agent模式可以通过agent调用工具搜索和检验references文献的有效性、提取项目代码地址，形成报告。agent数据对接接口，每个账号通过设置transfer key的方式使得其他agent，可以通过持有这个key来访问自己账户的笔记。
-    - **两种模式的关系（重要）**：agent 导出**不是**让大模型重写整份报告，而是「**机械导出打底 + AI 总结/核验补充**」。`build_mechanical_report()` 先给出确定性的结构、页数、笔记统计、参考文献结构检查、配图、代码链接；`run_note_out_agent()` 只产出 AI 能给的那部分（`summary` / `paper_overview` / `notes_analysis` / 联网核验的 `references_stats`·`references_review` / `code_repositories` / `conclusion` / `next_steps`）；最后由 `merge_agent_report()` 合并（只有非空字段才覆盖 AI 部分，机械那句结构化摘要保留在 `report.mechanical_summary`），所以模型少给字段、格式抖动或输出被截断都不会让结构数据丢掉。
+    - **两种模式的关系（重要）**：agent 导出**不是**让大模型重写整份报告，而是「**机械导出打底 + AI 总结/核验补充**」。`build_mechanical_report()` 先给出确定性的结构、页数、笔记统计、参考文献结构检查、配图、代码链接；`run_note_out_agent_async()`（同步包装 `run_note_out_agent()`）只产出 AI 能给的那部分（`summary` / `paper_overview` / `notes_analysis` / 联网核验的 `references_stats`·`references_review` / `code_repositories` / `conclusion` / `next_steps`）；最后由 `merge_agent_report()` 合并（只有非空字段才覆盖 AI 部分，机械那句结构化摘要保留在 `report.mechanical_summary`），所以模型少给字段、格式抖动或输出被截断都不会让结构数据丢掉。
     - **已实现（本阶段）**：`backend/notes_out/note_out.py` 提供机械导出与 Agent 导出的统一 JSON 结构（论文五段分节 + 句子/独立笔记 + 高亮 + 分析报告），`backend/notes_out/note_out_image.py` 提供文字导出（Matplotlib + XKCD 三栏平纸图片）；`backend/agents/skills/note_out.py` 是 Agent 部分（只读工具：核验参考文献、提取并确认代码仓库地址，再生成报告）。网页走 `POST /api/doc/{id}/note-out`（`mode=mechanical|agent`、`format=json|image`，`?download=1` 直接下载文件）。
     - **Agent 图片（`backend/agents/skills/note_out_image.py`）**：绘图 Agent 按导出数据写 Matplotlib 代码，交给 `draw-sandbox` 执行并取回 `note.png`。有两个工具：**`read_notes`**（按页取成对的原文 / 笔记 / 同页整理要点）与 **`run_python`**（沙盒执行代码）。固定三栏：**概览 + 文献核查摘要 / 笔记与原文 / AI 整理笔记**。**第二栏与机械导出一致**：表头「原文 | 笔记」，按 `read_notes` 返回的 `note_pairs`（原句与笔记**成对**给出，带页码 / 句序标签）逐条渲染——左侧引号内是该条笔记对应的原句（不得改写/缩写），右侧是该条笔记正文，并可在其后附一句同一页的要点作为分析（不许张冠李戴）；成对数据也同时写进沙盒的 `note_export.json`（`image_hints.note_pairs` / `image_hints.page_points`），代码可直接读，模型无法把「A 的原文」配「B 的笔记」。第三栏的数据源按优先级取：`ai_summary.summary`（AI 辅助阅读面板里的整理）→ `report.notes_analysis`（本次 Agent 整理的笔记）→ 两者都空时按 `notes` 原样归纳成「总览 + 主题要点」；**系统提示里明确这一栏必须画、不能省略**，避免面板没整理过时图片缺一大块。配色直接用上下文给的 `theme_colors`（与阅读器 `light` / `dark` 同一份色板），避免只换底色留下看不见的字；**文字与背景对比不够（浅底白字 / 深底黑字 / 与卡片底色太接近）时改文字颜色**（浅底用 `ink` 深字、深底用 `ink` 浅字），而不是加描边补救。同时**禁止给文字加描边 / 发光 / 阴影 / `path_effects`**（`withStroke` 等会把字粘成一团白块），字号 ≥ 8.5、行距 ≥ 1.2 倍，宁可减内容也不要叠效果；出图后若整张几乎只有一种颜色（字根本看不见）会打回重画。**公式统一走沙盒里的 `note_image_utils.py`**（随请求下发，与 `note_export.json` 同目录）：`import note_image_utils as niu` → `niu.text(ax, x, y, 文本, ...)`，它把 `$$…$$` / `\[…\]` / `\(…\)` 转成 mathtext 行内 `$…$`（matplotlib 收到 `$$…$$` 会抛 ParseException），并对解析不了的公式自动降级成原文，不会让整张图失败；`\text{}` 会被换成 mathtext 支持的 `\mathrm{}`。另外 `ai_summary` / `notes_analysis` 都是**对象**（overview / themes / …），不能当字符串 `strip()`；要文本用 `niu.text_of(obj)`（自动拼 overview + themes[].points，容错），判断有无内容看 `has_ai_summary` / `has_notes_analysis`。页眉右上角与机械导出一致写「Agent 导出 · 导出时间」（`generated_at_text`，取自 `exported_at` 前 16 位，如 `2026-11-20 10:23`），页脚写「笔记 N 条 · 参考文献 M 条 + paper-trans-to-html」。配色与时间等都已放进沙盒文件 `note_export.json` 的 `image_hints`（`theme` / `theme_colors` / `generated_at_text` / `references_count` / `notes_total` / `note_pairs` / `page_points` / `ai_summary` / `notes_analysis` / `has_*`），代码统一读 `d["image_hints"]`，不要去猜文件顶层键。
     - **Agent 的笔记整理（JSON 里的 `report.notes_analysis`）**：报告提示词要求「只要用户有笔记就必须写」（总览 / 主题 / 关联 / 疑问 / 下一步，不许返回空对象）；若模型仍然返回空，后端 `_fallback_notes_analysis()` 会按**页码 + 笔记原文**兜底归类（独立笔记单列一组），只做搬运、不替用户下结论 —— 所以导出 JSON 与图片第三栏都不会缺「笔记整理」。
@@ -123,22 +129,35 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
 │   │   └── entry.py                 入口 parse_pdf(+ 公式后处理挂载点)
 │   ├── converter.py    模块二 · 文档转换(解析结果落盘为论文文档+图片)
 │   ├── records.py      模块三 · 论文阅读记录(本地 JSON 版，MongoDB 不可用时回退)
-│   ├── translate.py    译文服务(翻译提示词 + 批量 + Google 兜底；对话/流式转发给 agents/llm.py)
-│   ├── ai_read.py      模块八 · AI 辅助阅读(笔记整理成主题/关联/疑问 + 带整篇正文(含每页公式 LaTeX)的对话，支持流式)
+│   ├── translate.py    译文服务(翻译提示词 + 批量 + Google 兜底；对话/流式转发给 agents/llm.py；提供 translate_async / chat_json_async / extract_outline_async 等异步方法)
+│   ├── ai_read.py      模块八 · AI 辅助阅读(笔记整理成主题/关联/疑问 + 带整篇正文(含每页公式 LaTeX)的对话，支持流式；build_summary_async 异步版)
 │   ├── agents/         Agent 运行时与技能（统一工具循环；技能本身不碰数据库，权限与落库由 server/api/* 负责）
-│   │   ├── llm.py    LLM 接入层(LlmClient：OpenAI 兼容 chat/completions、流式与 tool_calls 解析、测试连接)
-│   │   ├── agent.py  统一 Agent 运行时(技能声明 + 工具循环 + 事件收敛/历史卫生)
-│   │   └── skills/   技能实现（辅助阅读 / 笔记导出 / 笔记图片）
-│   │       ├── ai_read.py         技能 · 辅助阅读(受限工具调用：写整理卡片 / 定位论文页·笔记)
-│   │       ├── note_out.py        技能 · 笔记导出(核验参考文献真实性 / 提取代码仓库地址 / 生成报告；只读、离线失败不中断)
-│   │       └── note_out_image.py  技能 · Agent 笔记图片(生成 matplotlib 绘图代码 → draw-sandbox 执行 → note.png；第三栏为笔记整理，自带优先级与兜底)
-│   ├── notes_out/      模块十 · 笔记导出子包（导出数据 + 图片）
-│   │   ├── note_out.py        机械 / Agent 导出数据（分节正文 + 笔记/高亮 + 分析报告）
-│   │   └── note_out_image.py  Matplotlib + XKCD 三栏图片（概览 / 原文与笔记 / AI 整理）
+│   │   ├── llm.py    LLM 接入层(LlmClient 同步 + AsyncLlmClient 异步：chat/completions、流式与 tool_calls 解析、测试连接；异步请求受 LLM_ASYNC_MAX_CONCURRENCY 跨循环并发闸门限制)
+│   │   ├── agent.py  统一 Agent 运行时(技能声明 + 工具循环 + 事件收敛/历史卫生；同步 run_tool_loop 与异步 run_tool_loop_async；async_completion / stream_completion_async / run_coro_sync)
+│   │   ├── skills/   技能实现（提示词 + 循环策略 + 工具执行器；工具声明已抽到 tools/）
+│   │   │   ├── ai_read.py         技能 · 辅助阅读(受限工具调用：写整理卡片 / 定位论文页·笔记)
+│   │   │   ├── note_out.py        技能 · 笔记导出(核验参考文献真实性 / 提取代码仓库地址 / 生成报告；只读、离线失败不中断)
+│   │   │   ├── note_out_image.py  技能 · Agent 笔记图片(生成 matplotlib 绘图代码 → draw-sandbox 执行 → note.png；第三栏为笔记整理，自带优先级与兜底)
+│   │   │   ├── ref_verify.py      技能 · 文献核验(阅读页按钮触发：LLM 提取标题/作者/年份 + verify_references 工具检索；LLM 不可用时回退机械核验)
+│   │   │   ├── agent_comm.py      技能 · 通信桥(消费 agent_comm_service 的 Redis Streams → 导出笔记 / 列笔记 / 回答并回包)
+│   │   │   └── agent_comm_protocol.py  通信桥协议层（配置 / 网关盖章 / Redis 与服务探测）
+│   │   └── tools/    工具声明层（OpenAI tools 结构，按技能分组、按需加载；tools/__init__.py 为懒加载注册表 get_tool_group / describe_tools）
+│   │       ├── ai_read.py         AI_READ_TOOLS（add_note_to_summary / navigate_to_content）
+│   │       ├── note_out.py        NOTE_OUT_TOOLS（verify_reference / find_code_repository）
+│   │       ├── note_out_image.py  NOTE_OUT_IMAGE_TOOLS（read_notes / run_python）+ MAX_CODE_CHARS
+│   │       ├── ref_verify.py      REF_VERIFY_TOOLS（verify_references：批量学术库检索）
+│   │       ├── agent_comm.py      AGENT_COMM_TOOLS（comm_status / comm_poll / comm_reply）
+│   │       ├── note_out_links.py  纯函数 · 代码仓库链接提取（extract_code_links 等）
+│   │       └── note_out_parse.py  纯函数 · 参考文献文本解析（_guess_title / _find_doi 等）
+│   ├── notes_out/      模块十 · 笔记导出子包（导出数据 + 图片 + 文献核验）
+│   │   ├── note_out.py        机械 / Agent 导出数据（分节正文 + 笔记/高亮 + 分析报告；export_paper_async 异步导出）
+│   │   ├── note_out_image.py  Matplotlib + XKCD 三栏图片（概览 / 原文与笔记 / AI 整理）
+│   │   ├── ref_verify.py      阅读页「📚 文献核验」：后台/同步核验、进度、统一 refverify 存储读写
+│   │   └── refs_search.py     参考文献检索纯函数层（OpenAlex / Crossref / arXiv / 网页搜索）
 │   ├── pdf_refs/       模块九 · 引用跳转**线上实现**（按 parser 分发；`server/api/papers.py` 从这里取 build_refs）
 │   │   ├── refs.py                分发入口（按 parser 选策略，输出引用标记 → 参考文献映射）
 │   │   ├── refs_pymupdf.py        PyMuPDF 通用引用解析策略
-│   │   ├── refs_unlimited_ocr.py  Unlimited-OCR 通用引用解析策略
+│   │   ├── refs_unlimited_ocr.py  Unlimited-OCR 通用引用解析策略（含 `^{...}` 上标引用扫描与 math 区间校验）
 │   │   └── refs_surya.py          Surya 引用解析策略（在 OCR 块内拆分多条参考文献）
 │   ├── refs.py         早期副本（线上不再引用；逻辑与 `pdf_refs/refs.py` 同源，改它不生效）
 │   ├── server/         Web/API 层（统一目录；领域层仍在 backend/ 根）
@@ -151,7 +170,7 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
 │   │   ├── lifecycle.py      应用生命周期 + 通信桥托管（/api/agent-comm/status 的数据源）
 │   │   ├── migrate.py        启动/换后端迁移（历史论文归属、旧版全局 LLM 配置）
 │   │   ├── parser_config.py  账号级解析后端选项 + 解析状态探测缓存
-│   │   ├── factories.py      按账号装配翻译服务 / LLM 客户端
+│   │   ├── factories.py      按账号装配翻译服务 / LLM 客户端（llm_for 同步 / llm_for_async 异步）
 │   │   ├── ai_chat.py        AI 对话管道（导航校验、工具执行、SSE 流式落库）
 │   │   └── api/              业务路由（路径与响应结构同拆分前完全一致）
 │   │       ├── __init__.py   汇总各域 router
@@ -193,15 +212,15 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
 │   │   │   └── translate.js  段落 / 本页 / 全文翻译与译文卡
 │   │   ├── r2-nav.js    页码导航 / 目录(TOC) / 阅读进度 / 缩放
 │   │   ├── r2-math.js   公式渲染（KaTeX / 公式框 / 复制为 LaTeX）
-│   │   ├── r2-md.js     Markdown 渲染（AI 面板用，自带实现无构建）
-│   │   ├── r2-notes.js  句子笔记与独立笔记、右侧笔记栏
+│   │   ├── r2-md.js     Markdown 渲染（AI 面板 + 笔记正文用，自带实现无构建）
+│   │   ├── r2-notes.js  句子笔记与独立笔记、右侧笔记栏（正文走 Markdown + KaTeX）
 │   │   ├── r2-ai.js     AI 阅读与笔记整理面板（流式对话 + 工具状态）
 │   │   └── r2-refs.js   引用跳转：正文引用标记 + 参考文献卡片
 │   ├── checks/        自检页（_refs_check / _surya_check / _unlimited_check）
 │   ├── logo/          图标（`logo/provider/` 下是各服务商的官方标志 SVG，服务类型矩阵用）
 │   └── vendor/katex/  内置 KaTeX（离线可用）
 ├── run.py                启动入口（uvicorn backend.server.app:app）
-├── .env.example         翻译服务 + PDF 解析配置示例（复制为 .env 生效）
+├── .env.example         翻译服务 + 异步并发上限（LLM_ASYNC_MAX_CONCURRENCY）+ PDF 解析配置示例（复制为 .env 生效）
 ├── mongo_configuration/  MongoDB 的 docker compose + 连接参数(.env) + 使用说明
 ├── data/                 运行时数据（连上 MongoDB 后基本只是个上传临时目录）
 │   ├── tmp/               上传的 PDF 临时文件（转完即删）
@@ -218,7 +237,7 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
 │   ├── selftest.py           不启动服务，直接跑“模块一·文档解析”自检
 │   └── comm_worker.py        手动跑通信桥（默认由 server/lifecycle.py 自动托管；仅 AGENT_COMM_AUTO=0 时用）
 └── tests/                单元/集成测试（python -m unittest discover tests）
-    ├── test_refs.py                    引用解析：编号/作者-年份/标题并块/链接+回退合并
+    ├── test_refs.py                    引用解析：编号/作者-年份/上标 `^{...}`/标题并块/链接+回退合并
     ├── test_ai_agent_notes.py          AI Agent 工具：写整理卡片 / 导航确认
     ├── test_app_routes.py              HTTP 路由清单回归（拆分 app.py 后路径/方法不变）
     ├── test_agent_comm.py              通信桥：自动托管探测、消息消费与回包
@@ -233,8 +252,22 @@ paper-trans-to-html/      应用本体（本 note 所在目录）
     ├── test_note_out_image.py          笔记图片：第二栏原文·笔记配对、第三栏数据源
     ├── test_sandbox_settings.py        绘图沙盒地址：按账号存 + 回落环境变量 / 内置默认 + 技能透传
     ├── test_scholar_settings.py        学术库 Key：按账号存 + 回落环境变量 + Agent 透传
+    ├── test_tools_registry.py          工具声明注册表：按需加载、与技能工具名一致、旧别名兼容
+    ├── test_ref_verify_skill.py        文献核验技能：LLM 提取 + verify_references 工具、LLM 不可用回退机械核验、only_failed
+    ├── test_llm_async.py               异步 LLM 客户端：流式/tool_calls 解析、429 重试、chat/chat_json、LLM_ASYNC_MAX_CONCURRENCY 并发上限
+    ├── test_agent_async.py             异步工具循环：事件契约、异步/同步工具执行器、usage 累计、历史修复
     └── test_transfer_keys.py           Transfer Key：生成 / 校验 / 用量 / 删除 / 摘要入库（库里无明文）
 ```
+
+### Agent 工具抽离与模块归位（2026-12）
+
+- **工具声明与技能分离**：4 个技能的工具声明（OpenAI `tools` 结构 dict）从 `agents/skills/*.py` 抽到 `agents/tools/`，按技能一组（`ai_read.py` / `note_out.py` / `note_out_image.py` / `agent_comm.py`），每个模块导出 `TOOLS` 元组 + 具名常量（`AI_READ_TOOLS` / `NOTE_OUT_TOOLS` / `NOTE_OUT_IMAGE_TOOLS` / `AGENT_COMM_TOOLS`）；`note_out_image.MAX_CODE_CHARS` 由工具模块统一导出（声明里的 `maxLength` 与执行校验共用）。
+- **按需加载**：`agents/tools/__init__.py` 是懒加载注册表（`TOOL_GROUP_NAMES` / `get_tool_group` / `describe_tools` / `__getattr__` 别名），只导入自身；技能模块用 `from ..tools.<name> import ...` 按需加载自己那一组，**加载 skill 时同步加载对应 tool**，其它工具组不会被拉起（已验证 `get_skill("ai_read")` 只加载 `tools.ai_read`）。旧常量名（`AGENT_TOOLS` / `NOTE_OUT_TOOLS` / `COMM_TOOLS`）仍在技能模块上保留（re-export），外部 import 不变。执行器仍在原处（`server/ai_chat.py::build_tool_executor`、`skills/note_out.py::_execute_tool`、`note_out_image` / `agent_comm` 内的闭包），工具声明不依赖业务上下文。
+- **纯函数辅助模块归位**：`note_out_links.py`（代码仓库链接提取）与 `note_out_parse.py`（参考文献文本解析）从 `agents/skills/` 移到 `agents/tools/`；`skills/note_out.py`、`notes_out/ref_verify.py`、`notes_out/refs_search.py`、`tests/test_ref_verify.py` 的导入同步更新。
+- **文献核验/检索模块归位**：`backend/ref_verify.py` → `backend/notes_out/ref_verify.py`，`backend/refs_search.py` → `backend/notes_out/refs_search.py`；`ref_verify.py`（阅读页核验服务：后台进度、统一 `refverify` 存储读写 `load_evidence` / `save_evidence`）与 `refs_search.py`（纯检索层 `verify_reference`）仍在同一子包内互相引用，导出技能 `skills/note_out.py` 通过 `notes_out.ref_verify` 的 `load_evidence` / `save_evidence` 复用同一份核验结果，`server/api/papers.py` 通过 `from ...notes_out import ref_verify as ref_verify_mod` 使用。
+- **测试**：新增 `tests/test_tools_registry.py`（工具组与技能工具名一致、旧别名可用、`import backend.agents.tools` 不加载任何工具模块、`get_skill("ai_read")` 只加载 `tools.ai_read`）。
+- **新增文献核验技能 `ref_verify`**：`skills/ref_verify.py` + `tools/ref_verify.py`（工具 `verify_references`）。`POST /api/doc/{id}/refs/verify` 先看账号 LLM 是否 `ready`：就绪则在后台调用 `run_ref_verify_or_fallback`——先用 `probe_llm` 测试连通，连通则走 Agent 技能（按批让 LLM 提取标题/作者/年份/DOI/arXiv → 调工具用 OpenAlex / Crossref / arXiv / 网页搜索检索，模型漏掉的条目由机械解析兜底），测试不通或运行失败自动回退 `notes_out/ref_verify.py::verify_references()` 的机械核验；结果仍写同一份 `refverify` 存储。`ref_verify.start_verify()` 新增 `verify_runner` / `mode` 参数（运行状态与 `/refs` 的 `verify.run.mode` 会标明 `agent` / `mechanical`）；`only_failed` 参数贯穿 `verify_references` / `start_verify` / Agent 技能 / `run_ref_verify_or_fallback` / `POST /refs/verify`（只复用 verified / likely，failed / pending 重新核验），前端主按钮在无待核验但有核验不通过时显示「核验未通过的文献（N 条）」并发送 `only_failed=true`；测试见 `tests/test_ref_verify_skill.py`。
+- **异步 LLM 改造（2026-12）**：新增 `AsyncLlmClient` 的异步 `chat` / `chat_json` / `post_chat_async` 与 `probe_llm_async`；异步连接池按事件循环隔离，并用跨循环并发闸门 + 环境变量 `LLM_ASYNC_MAX_CONCURRENCY`（默认 8，`.env` / `.env.example` 可配，改完无需重启）限制进程内异步 LLM 最大并发。`agent.py` 新增 `async_completion` / `run_coro_sync`；`note_out` / `note_out_image` / `ref_verify` / `agent_comm` 技能与 `translate.py` / `ai_read.py` 均提供异步主路径，HTTP 路由（导出 / transfer / AI 摘要 / 目录 / 翻译 / LLM 测试）直接 `await`，文献核验后台线程支持异步 runner；原同步函数保留为兼容包装。测试见 `tests/test_llm_async.py`、`tests/test_agent_async.py`。
 
 ## 快速开始
 
@@ -252,6 +285,7 @@ pip install -r requirements.txt
 cp .env.example .env                    # Windows: copy .env.example .env
 #    在 .env 填 DEEPSEEK_API_KEY；或安装 deep-translator 走免费 Google 兜底
 #    也可以只设环境变量 DEEPSEEK_API_KEY —— 不配也行，首次登录时在网页里填
+#    异步 LLM 并发上限可在 .env 改 LLM_ASYNC_MAX_CONCURRENCY（默认 8，1~256；改完无需重启）
 
 # 3. 启动
 python run.py
@@ -331,6 +365,17 @@ API Key 只存在服务端，接口返回一律是打码串（`sk-4****8cca`）�
 `profiles` 是保存下来的若干套，`active_id` 标出哪套在用，顶层那几个字段始终是**当前生效那套的镜像** ——
 所以老配置（只有顶层一份、没有 `profiles`）会被自动当成一个名为“默认”的配置槽，不用做数据迁移。
 
+### 异步 LLM 调用与并发上限
+
+所有主要 LLM 请求均已支持异步执行，避免长时间等待上游时占用工作线程/阻塞事件循环：
+
+- **接入层**：`agents/llm.py` 的 `AsyncLlmClient` 实现了异步 `chat_completion` / `chat_completion_stream` / `chat` / `chat_json`（兼容 `response_format` 不支持时的重试与 429/5xx 指数退避）；异步 HTTP 连接池**按事件循环各建一个**（`max_connections=100`、`max_keepalive_connections=20`），避免跨 loop 复用的绑定问题；
+- **工具循环**：`agents/agent.py` 提供 `async_completion` / `stream_completion_async` / `run_tool_loop_async`（同步工具执行器自动放进线程池）；`run_coro_sync` 给保留的同步包装函数使用；
+- **技能**：`ai_read` 本来就走异步 SSE；`note_out`（`run_note_out_agent_async`）、`note_out_image`（`run_note_out_image_agent_async`）、`ref_verify`（`run_ref_verify_agent_async` / `run_ref_verify_or_fallback_async`）与 `agent_comm`（`run_comm_agent` 异步核心）均提供异步主路径，阻塞的参考文献检索 / 落库 / 机械导出准备用 `asyncio.to_thread` 放工作线程；原同步 API 保留为薄包装，兼容通信桥线程与既有调用方；
+- **路由与后台任务**：`/note-out`（JSON/图片）、`/transfer/papers/{id}`、`/ai/summary`、`/toc`、`/translate`、`/settings/llm/test` 直接 `await` 异步实现；文献核验 `start_verify` 的后台线程支持 awaitable runner（内部 `asyncio.run` 跑异步技能）；通信桥生命周期装配 `llm_for_async`；
+- **并发上限**：新增环境变量 `LLM_ASYNC_MAX_CONCURRENCY`（`.env` / `.env.example`，默认 `8`，合法 1~256；进程环境变量优先于 `.env`，`.env` 改动无需重启）。由 `llm.py::async_llm_concurrency()` 读取、跨事件循环的 `_CrossLoopGate` 控制，所有异步 LLM 请求在真正发出前先占槽，超出上限会等待；请求结束（含流式结束）自动释放；
+- **兼容性**：兼容返回普通 dict 的同步替身客户端（`inspect.isawaitable` 判断，必要时放线程）；同步路径（`LlmClient` / 旧方法）保留，`GET /api/settings/llm/test` 的探测也已改为 `probe_llm_async`。
+
 ### 认证与设置相关接口
 
 | 方法 | 路径 | 说明 |
@@ -376,7 +421,7 @@ API Key 只存在服务端，接口返回一律是打码串（`sk-4****8cca`）�
 | GET | `/api/doc/{id}/anno` | 获取高亮、正文句子笔记和独立笔记 |
 | POST | `/api/doc/{id}/anno` | 更新标注/笔记；独立笔记使用 `add_free_note`、`update_free_note`、`remove_free_note` 动作 |
 | GET | `/api/doc/{id}/refs` | 引用跳转映射：`entries`（参考文献条目）+ `links`（正文引用标记 →「块 id + 字符区间 + 条目下标」），并把**已存的文献核验结果**并进 `entries[i].verify`（链接 / 信任程度 / 三态状态）。纯本地现算、不缓存；`scan:"no-links-data"` 表示旧解析数据缺少 PDF 链接注释（数字式与作者-年份式引用仍会回退匹配） |
-| POST | `/api/doc/{id}/refs/verify` | 文献核验：用 Agent 的学术库检索工具链（Crossref / OpenAlex / Semantic Scholar / arXiv）把整张参考文献列表逐条查一遍，结果**跟论文数据一样存进存储后端**（`store.set_refverify`）。`only_pending=true`（弹窗主按钮）只补查**还没有结论**的条目（已通过 / 不通过的一律复用，过期也不重查）；`refresh=true`（强制重查）全部重查。需要写权限，可能耗时几十秒 |
+| POST | `/api/doc/{id}/refs/verify` | 文献核验：LLM 已配置且测试连通时走 Agent 技能 `agents/skills/ref_verify.py`（提取标题 / 作者 / 年份 + 工具检索 OpenAlex → Crossref → arXiv → 网页搜索），未配置 / 不通 / 失败回退 `notes_out/ref_verify.py` 机械核验；结果**跟论文数据一样存进存储后端**（`store.set_refverify`）。`only_pending=true`（「核验未核验的」按钮）只补查**还没有结论**的条目（已通过 / 不通过的一律复用，过期也不重查）；`only_failed=true`（「核验未通过的文献」按钮）只复用已通过的结论，failed / pending 重新联网核验；`refresh=true`（「强制重新联网核验」）全部重查。需要写权限，可能耗时几十秒 |
 | GET | `/api/doc/{id}/zh_all` | 本篇全部已缓存译文（按**当前账号的译文目标语言**过滤） |
 | POST | `/api/translate` | 批量翻译（按「目标语言 + 文本」缓存，`blocks[]` 里用前端同口径的复制文本作键） |
 | GET | `/api/doc/{id}/ai` | AI 阅读面板状态：已生成的笔记整理、对话记录、`stale`（笔记是否又改过）、`trigger_progress` |
@@ -448,7 +493,7 @@ compose 目录改名了也不用改代码，还可以用 `MONGO_ENV_FILE=/path/t
 | `notes` | 随机字符串 | 笔记，**一条一个文档**（增删改都是单文档原子操作）。文内笔记在 `(doc, block_id)` 上有**唯一索引**（同一句重复添加 = 更新，`block_id` 是句子 key `<块 id>#<句号>`）；自由笔记 `kind="free"` 没有 `block_id`，所以该唯一索引是 **partial**（只对 `block_id` 为字符串的行生效），否则第二条自由笔记会撞键。`by` = 写它的账号，共享论文里前端据此标作者 |
 | `seltrans` | `"<doc_id>\|<key>"` | 「所选句译文」卡片 `{doc, key, item_id, si_from, text}` —— 卡片的正文与锚点存这里，**刷新 / 重新登录后自动恢复**（片段译文的 key 是片段文本哈希，不在「块 → 译文」映射里，必须单独存锚点） |
 | `refcheck` | `doc_id` | 导出侧参考文献核验缓存：Agent 导出前联网核验整张参考文献表，结果按论文存一份，下次导出直接复用 |
-| `refverify` | `doc_id` | 阅读页「📚 文献核验」结果：每条参考文献的链接、信任程度、三态状态（按条目原文指纹逐条对齐，见 `backend/ref_verify.py`） |
+| `refverify` | `doc_id` | 阅读页「📚 文献核验」结果：每条参考文献的链接、信任程度、三态状态（按条目原文指纹逐条对齐，见 `backend/notes_out/ref_verify.py`） |
 | `images.files` / `images.chunks` | `"<doc_id>/<fname>"` | **插图本体**（GridFS 桶 `images`）：服务重启 / 重建容器 / 换机器都不丢，备份一条 `mongodump` 连图带走；前端仍用 `/api/doc/{id}/img/{fname}` 取图 |
 | `users` | 用户名（小写） | 账号（口令 PBKDF2 加盐哈希）；`prefs` 存该账号的偏好与配置 —— `prefs.llm`（最多 3 套 `profiles` + `active_id`）、`prefs.target_lang`、`prefs.parser.backend`、`prefs.scholar`、`prefs.sandbox`、`prefs.hl_colors`、`prefs.show_zh`、`prefs.theme` |
 | `transfer_keys` | 用户名（小写） | **转交 Key**：`keys = [{id, name, key_hash, key_masked, created_at, last_used_at, uses}]`，**只存摘要**（`keydigest.py`）；与网关 `agent_comm_service` 共用这个集合，索引名也用它建的 `keys_key_hash` |
@@ -823,10 +868,10 @@ python tools/reparse_layout.py <doc_id> 原PDF.pdf             # 原地重解析
 
 ### 引用跳转（正文引用 → 参考文献卡片）
 
-正文里的 `[12]` 点一下**就地弹参考文献卡片**，不用再往后翻。优先使用
+正文里的 `[12]` 或 Unlimited-OCR 的上标引用（`^{1,2}` 等）点一下**就地弹参考文献卡片**，不用再往后翻。优先使用
 **PDF 自带的内部跳转链接**（LaTeX/hyperref 排的论文里，引用标记通常是一个
 `LINK_GOTO` 注释、目标指向参考文献列表里那一条）；如果没有可用的内部跳转，
-则按正文引用令牌与参考文献条目做文本回退匹配（数字编号式与作者-年份式都支持）。
+则按正文引用令牌与参考文献条目做文本回退匹配（数字编号式、上标式与作者-年份式都支持）。
 两种方式都不使用 LLM：
 
 1. **采集**（解析时，各后端统一）：`pdf_parser/links.py` 用 `page.get_links()`
@@ -835,7 +880,9 @@ python tools/reparse_layout.py <doc_id> 原PDF.pdf             # 原地重解析
    哪个后端”无关，`pymupdf` / `surya` / `unlimited_ocr` 一条都不落。
 2. **映射**（`GET /api/doc/{id}/refs`，纯本地毫秒级、**不缓存、每次现算**）：
    `backend/pdf_refs/refs.py`（应用引用的是这个包，`backend/refs.py` 是早期副本、线上不再使用）按 `parser` 分发到各策略。PyMuPDF 与 Unlimited-OCR 使用通用流程：
-   找参考文献区（全文档**最后一个** `References`/`Bibliography`/`参考文献` 标题块；
+   - **上标引用匹配（2026-12，Unlimited-OCR 路径）**：`pdf_refs/refs.py` 新增 `_RE_SUP_MARKUP`（匹配 `^{...}`）与 `_sup_cite_nums()`（校验内容必须是编号列表/范围，可带 `*`、`\dagger`、`†` 等标记；排除 `\varphi^1`、`(j)`、`N+1`、`-1` 等数学/非引用内容），新增 `_map_superscript_citations()` 扫描正文并映射到编号条目；`refs_unlimited_ocr.py` 将其与 goto/数字/作者-年份映射合并。为避免误判：紧贴在字母/数字/公式后面的 `^` 视为数学指数跳过（`x^{2}`、`\mathbb{R}^{2}`）；数学区间校验放行与 math 区间**完全重合**的上标引用，跳过更大的公式区间；`_map_numeric_citations()` 同时跳过 math 区间内的 `[0,1]` / `[-1,1]`，避免公式区间被当成编号引用。
+   - **前端上标渲染**：`items/item-unlimited.js` 识别 `^{...}` 上标引用后不交给 KaTeX（KaTeX 宿主没有 `[data-g]`，`.cite` 无处可打），保留原 `.mspan[data-g]` 交给 `r2-refs.js` 打标记；隐藏 `^{` / `}` 定界符并把编号显示成上标（`reader-layout.css` 的 `.ul-ref-sup` / `.ul-sup-mark`）。
+   其余通用流程如下：找参考文献区（全文档**最后一个** `References`/`Bibliography`/`参考文献` 标题块；
    标题与第一条并进同一个块时（本地解析方案常见）按前缀识别并只保留标题后的正文；
    Unlimited-OCR 还能用 `kind="reference"` 兜底）→ 条目化（编号制 `[n]`/`n.` 起新条目、
    不带编号的块并进上一条；作者-年份制优先按 `[作者, 年份]` 条目标签切分，标签落在块中间
@@ -871,7 +918,7 @@ python tools/reparse_layout.py <doc_id> 原PDF.pdf             # 原地重解析
 * 编号式方括号引用在 PDF 没有内部跳转时会按 `[n]` 与参考文献编号回退匹配；作者-年份
   引用（`[Smith et al., 2020]` / `(Smith et al., 2020)`）按“年份 + 姓氏/实词”回退匹配
   （校验从严，两类都对不上时不标）。作者-年份回退**不要求 PDF 带内部跳转**，也会与
-  已有的链接映射合并；纯上标数字式引用（`…text¹`）不支持。
+  已有的链接映射合并；**Unlimited-OCR 的 `^{...}` 上标引用已支持**（`^{1,2}`、`^{4-8}`、`^{[28]}` 等，按编号回退映射，详见上方上标引用匹配）；Surya 的 `<sup>` 上标（纯数字文本 run）与 Unicode 上标字符（`…text¹`）暂未接入线上映射。
 * 引用令牌跨行断开时（如 `[Whit-` 换行 `ley, 1994]`，或长多引用 `…Movahedi` 换行
   `et al., 2026)`）按**每条行内一片**下发锚点（后端 `pdf_refs/refs.py::_range_pieces`），前端每一片
   各自包成 `.cite`、共用同一批条目 —— 不再整段放弃（前端 `wrapRange` 遇换行“洞”仍会
@@ -882,7 +929,8 @@ python tools/reparse_layout.py <doc_id> 原PDF.pdf             # 原地重解析
   因此以出版信息开头的续行（`Machine Learning, pages …`）不会被误当成新条目；反过来，
   缺句末标点且上一行也没年份时，两条相邻文献可能仍并成一条。
 * 回退匹配缺少 PDF 链接注释提供的几何校验，因此正文中与有效参考文献编号相同的数学
-  方括号表达式也可能被识别为引用；PDF 有内部跳转时仍优先使用精确映射。
+  方括号表达式仍可能被识别为引用；Unlimited-OCR 路径已通过 math 区间校验跳过 `[0,1]` /
+  `[-1,1]` 与数学指数，PDF 有内部跳转时仍优先使用精确映射。
 * `[10–12]` 这类数字令牌会展开成**范围内能对上的全部条目**：卡片里列出 10/11/12
   三条（即使 hyperref 只把整段引用链接到其中一条）；列表里没有对应编号的逐个跳过。
   一条令牌挂多条链接（如 `[3,5]`）会合并成一个标记，卡片里按条目分条列出。
@@ -1193,10 +1241,12 @@ curl http://127.0.0.1:8000/api/config        # 查看解析后端/服务就绪�
 - 在正文上**按住左键拖拽**即可选多句（松手后自动吸附到整句），也可以 `Shift+点击` 从当前选区扩展；工具条上的操作会一次作用于所有选中句。
 - `标注` 弹出调色盘：**6 个色块**＝黄/绿/粉 + 3 个自定义色（虚线描边的三个是自定义位，用下方「自定义」里的三个取色器改颜色，改完自动存到**当前账号**名下）；点击色块即用**半透明底色**高亮整句，当前句已用的颜色会加白圈标出；同色再点一次即取消，或点 `清除高亮`。句内的**公式框会跟着同色高亮**（与文字同款底色；暗夜下同款霓虹字色 + 外发光）—— 公式是页面级覆盖层，由 `reader2.js` 的 `paintFormulaMarks()` 按几何与高亮句匹配后上色。
 - `笔记` 直接在页面右侧弹出卡片（与选中句子同高，不挤占正文），写完保存即可；卡片上带句子原文摘要，正文里同时有下划线标记。顶部“显示笔记”可一键收起全部笔记卡片。
+- **图片 / 公式 / 表格笔记（2026-12-17 新增）**：直接**点击图片、整块公式或表格**（选中后蓝框）→ 工具条点「笔记」；点击**行内公式或页面公式框**（仍选中所在句）→ 工具条额外出现「公式笔记」。已有笔记的图片/公式/表格带 **酒红虚线标注框**（默认 50% 透明度，鼠标停在对象或对应笔记卡上变不透明），行内公式带酒红虚线下划线；右侧「📝 笔记」栏会显示「图片 / 公式 / 表格」来源并可定位。
+- **选中内容加入会话（2026-12-17 新增）**：选中句子 / 行内公式 / 页面公式框，或点击图片、整块公式、表格后，工具条会出现「加入会话」——点击即把选中内容做成输入框上方的小块元素（chip，不主动展开 AI 面板，工具条自动关闭），可逐个 `×` 移除；输入问题后发送时，选中内容会随问题一起交给 AI（无需重新复制粘贴）。
 - 顶部“📑 目录”打开**左侧目录栏**：建论文时就存下了 **PDF 自带书签**（零成本、最准）；PDF 没书签时，首次展开面板会自动让 **LLM 读全文排一份目录**（每页只喂“候选标题行”，省 token），结果存库、不再重复提取；点目录项直接跳页，滚动时自动高亮当前所在小节，底部有「重新提取」。展开目录时正文会整体右移并自动适宽，不会被盖住。
 - 阅读页的 **AI 阅读与笔记**是随视口悬浮的卡片（也可从目录侧栏打开）：可以直接提问（上下文带全文、公式与笔记），也可以让它「把这个结论写进右侧整理卡片」；要求它定位论文页或某条笔记时会**先问你是否跳转**，确认后才动。进度 ≥ 95% 会自动整理一次，也可手动「重新整理」。
 - 正文里的**引用标记**（`[12]`、`[3,5]`、`[10–12]`）可以**点击**：就地弹出参考文献卡片，`定位原文 ↧` 滚到参考文献那一条并闪烁，`复制` 复制条目原文；条目带 DOI/arXiv 链接时还能直接打开。优先使用 PDF 内部链接；没有时按编号回退匹配。一条引用（多个作者 / 多个编号）**整体标记**：悬停高亮、点击弹卡都是一整组。条目多时卡片**自己能滚**（滚轮、触控板、拖卡片里的滚动条都行，滚到两端也不会带着页面一起动），鼠标在卡片里操作时卡片**不会消失** —— 只有点卡片外的区域、或按 `Esc` 才收起。
-- 顶部「📚 文献核验」：点开弹窗后由 Agent 逐条检索学术库，给每条参考文献配上**文献链接**与**信任程度**；结果跟论文数据一样存在服务端（`refverify`，MongoDB 集合 / JSON 回退时一个文件），刷新、换浏览器、隔天再看都还在，重复核验只补查没有结论的条目。卡片里**状态只用图标**：`✓` 核验通过 / `✕` 核验不通过 / `?` 待核验（文字说明在 `title` 里）；「打开链接」优先用学术库查到的正式页（DOI / arXiv）。实现见 `backend/ref_verify.py` + `frontend/js/ref-verify.js`。
+- 顶部「📚 文献核验」：点开弹窗后由 Agent 逐条检索学术库，给每条参考文献配上**文献链接**与**信任程度**；结果跟论文数据一样存在服务端（`refverify`，MongoDB 集合 / JSON 回退时一个文件），刷新、换浏览器、隔天再看都还在，重复核验只补查没有结论的条目；主按钮会按状态变为「核验未核验的（N 条）」「核验未通过的文献（N 条）」（只重查失败的，已通过的保留）或「重新核验（全部重查）」。已配置并测试连通 LLM 时走 Agent 技能，未配置 / 不通时自动回退机械核验。卡片里**状态只用图标**：`✓` 核验通过 / `✕` 核验不通过 / `?` 待核验（文字说明在 `title` 里）；「打开链接」优先用学术库查到的正式页（DOI / arXiv）。实现见 `backend/notes_out/ref_verify.py` + `frontend/js/ref-verify.js`。
 - 顶部“翻译本页”用于批量离线翻译；配合“显示译文”开关查看双语；译文卡字号会随页面缩放一起变化。（原「翻译全文」按钮已撤掉，这个位置现在是「📚 文献核验」；`translate.js` 的 `runAllTrans()` 仍保留给其它入口调用。）
 - **换译文语言**：右上角「⚙ 设置 → LLM 服务 → 翻译目标语言」选完保存即生效，阅读页会自动清掉旧语言的译文并按新语言重新拉取；已翻过的语言切回去仍命中缓存。
 - 底部居中的**页码可以点**：直接输入页号按 `回车` 跳到该页（`Esc` 取消）；页码超出范围会提示并留在原页。滚动时它会自动跟着更新。
@@ -1225,12 +1275,13 @@ curl http://127.0.0.1:8000/api/config        # 查看解析后端/服务就绪�
 - 左右结构时两个框宽度**恒为 2 : 3**（左对话 : 右整理）：`.ai-chat` / `.ai-sum` 的 `flex-basis`（300 / 450）与 `flex-grow`（2 / 3）按同一比例写、收缩也按 basis 等比，所以任何可用宽度下比例都不变（**不要给它们加 `max-width`**，那会打断比例）。换行阈值 = 两个 basis 之和（约 764px），再窄就由 JS 换成上下**等宽**结构。
 - 「进行中」状态只作为一条 `#aiMsgs .ai-msg.pending` 气泡追加在对话流末尾（样式在 `style.css` 的 `.ai-msg.pending` / `@keyframes aiPulse`）；前端用 `aiBusyWhat`（`""` / `"summary"` / `"chat"`）区分忙碌类型，`renderAiSummary()` 不会因为忙碌而覆盖已有整理结果，并会保留 `scrollTop`。
 - 流式回复用 `aiDraft`（`null` = 不在流式 / 字符串 = 已收到文本）描述：`renderAiChat()` 把 `pending` 气泡换成 `.streaming` 气泡，后续增量由 `pushAiDelta()` 重画那一个气泡的 `.txt`（Markdown 整体重渲，节流到每帧一次）；`.streaming .txt::after` 是个闪烁的 `▍` 光标。流到一半失败时**保留已收到的文字**（不把字收回去），一个字都没收到才把提问退回输入框。
-- **AI 文字按 Markdown 渲染**：渲染器是前端自带的 `r2-md.js`（`window.R2Md`，不引第三方库、无构建步骤）：标题 / 无序·有序列表（可嵌套）/ 粗体·斜体·删除线 / 行内代码 / 围栏代码块（角标显示语言名）/ 引用 / 分隔线 / 链接 / 表格 / 任务框（另 `R2Md.inline()` 供主题标题这种单行文字用）。安全上**先转义再组装**，链接只放行 http / https / mailto / 站内相对地址，渲染器出意外时退回纯文本。对话气泡（AI 侧）与整理里的总览 / 要点 / 关联 / 疑问 / 下一步都过它；**提问保持原样显示**（pre-wrap）。文字里带 `$…$` / `\(…\)` / `$$…$$` 时，由 `r2-ai.js` 再调 r2-math 的 `renderInlineMath()` 就地换 KaTeX（`ensureKatex()` 懒加载，加载完重画面板；`.md code / .md pre` 里的定界符不转换，代码块保持原样）。
+- **AI 文字（与笔记正文）按 Markdown 渲染**：渲染器是前端自带的 `r2-md.js`（`window.R2Md`，不引第三方库、无构建步骤）：标题 / 无序·有序列表（可嵌套）/ 粗体·斜体·删除线 / 行内代码 / 围栏代码块（角标显示语言名）/ 引用 / 分隔线 / 链接 / 表格 / 任务框（另 `R2Md.inline()` 供主题标题这种单行文字用）。安全上**先转义再组装**，链接只放行 http / https / mailto / 站内相对地址，渲染器出意外时退回纯文本。对话气泡（AI 侧）与整理里的总览 / 要点 / 关联 / 疑问 / 下一步都过它；**提问保持原样显示**（pre-wrap）。文字里带 `$…$` / `\(…\)` / `$$…$$` 时，由 `r2-ai.js` 再调 r2-math 的 `renderInlineMath()` 就地换 KaTeX（`ensureKatex()` 懒加载，加载完重画面板；`.md code / .md pre` 里的定界符不转换，代码块保持原样）。
+- **笔记正文也走 R2Md + KaTeX**：内嵌笔记卡片的 `.exp .nbody`（加 `md` 类）由 `r2-notes.js` 的 `noteMd()` 先 `R2Md.render()` 再 `renderInlineMath(host, {loose: true})`；`reader2.js` 装配 `R2Notes` 时把 `renderInlineMath / katexReady / ensureKatex` 传进去（缺了则只渲染 Markdown、公式保持原文）。注意 `.exp .nbody` 原本是 `white-space: pre-wrap`，特异性比 `.md` 高，所以 `reader-notes.css` 里另写了 `.exp .nbody.md { white-space: normal; }`（换行由 `<br>` / 块元素表达）。
 - 高亮自定义色、「显示译文」开关、译文目标语言、解析后端都是**账号级偏好**（存在数据库的 `users.prefs` 里，与账号密码同一份记录；不回退到浏览器本地）：同一账号在任何浏览器/设备上都是这套设置；文档里存的是**色位**（`c1`/`c2`/`c3`），所以改了某个自定义色位，之前用该色位的高亮会一起变色（想单次固定颜色就先设好再用）。
 - **改配色请优先改 CSS 变量**（`style.css` 顶部 `:root` 与 `html.dark` 两份语义色板：`--bg / --card / --ink / --mut / --line / --accent-soft / --bg-soft / --bg-chip / --page-bg / --ti-*`（译文卡）/ `--nt-*`（笔记卡）/ `--warn-* / --err-* / --ok-* / --tag-*` …）。组件里再写死浅色就会在暗夜模式下“一块白”。正文颜色与荧光高亮是 inline 样式，切主题时会通过 `window` 的 `themechange` 事件重算（见 `core/r2-color.js` 的 `pageInk()` / `reader2.js` 的 `hlPaint()`）。
 - 「AI 辅助阅读」的图标是**自家 sparkle SVG**（不用 emoji）：`style.css` 里的 `--ai-mark-svg` 只当遮罩（`mask-image`），填色走渐变 `--ai-1 → --ai-2`，所以换色/换主题只改这两个变量；用量处写 `<i class="ai-mark"></i>`（悬浮 AI 面板、目录侧栏、整理空白态）。暗色下额外加了 `drop-shadow` 外发光。
 - 笔记卡默认贴在页面右侧、纵向对齐句子首行。有笔记时会预留批注栏宽度（`--note-reserve`，按窗口宽度在 210–330px 间自适应）：放得下就保持页面原尺寸，放不下则**自动适宽**（页面等比缩小，顶部比例标签同步显示实际比例，悬停有提示）；可用宽 < 520px 或右侧抽屉展开时改为句子下方内嵌。同页多张卡自上而下依次避让（间距 10px）。
 - Surya 后端每页一次 VLM 调用，速度取决于服务端算力；扫描件(无文本层)的行框按块高近似还原，句子级高亮的定位可能略有偏差。
 - 去重影会把“已烘焙进插图”的文字行整行删除：观感不再叠字，但这些行也**不再可选/可翻译**（扫描件尤其明显）。旧文档需要重新上传转换才会生效。
-- **引用跳转**优先使用 PDF 内部链接；没有内部链接时，编号式方括号引用按参考文献编号回退匹配，作者-年份引用（`[Smith et al., 2020]` / `(Smith et al., 2020)`）按“年份 + 姓氏/实词”回退匹配（校验从严，宁缺勿错）。纯上标数字式引用（`…text¹`）识别不了；无标签又无编号的作者-年份条目依赖参考文献区的悬挂缩进分条，整区都没有缩进信息时可能只能落到整块。
+- **引用跳转**优先使用 PDF 内部链接；没有内部链接时，编号式方括号引用按参考文献编号回退匹配，作者-年份引用（`[Smith et al., 2020]` / `(Smith et al., 2020)`）按“年份 + 姓氏/实词”回退匹配（校验从严，宁缺勿错）；Unlimited-OCR 的上标 `^{...}` 引用（`^{1,2}` / `^{4-8}` 等）按编号回退匹配并支持卡片。Surya 的 `<sup>` 上标与 Unicode 上标字符（`…text¹`）暂未接入线上映射；无标签又无编号的作者-年份条目依赖参考文献区的悬挂缩进分条，整区都没有缩进信息时可能只能落到整块。
 - **正文里引用/交叉引用带链接色（蓝）是原文档的样式**：`\cite`/`\ref` 被 hyperref 染色时，只染引用那几个字（解析侧按颜色切段保留该边界）。所以看到蓝字不等于“引用标记标多了”——`.cite` 的高亮底与蓝字是两回事，悬停/点击时以底色和弹卡为准。旧文档需要重新解析才会按颜色切段。

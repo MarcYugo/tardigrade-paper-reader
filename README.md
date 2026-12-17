@@ -1,4 +1,21 @@
-# Tardigrade Paper Reader - Pdf 转 HTML 阅读应用
+<div align="center">
+  <table border="0" cellspacing="0" cellpadding="0">
+    <tr>
+      <td align="center" valign="middle">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./paper-trans-to-html/frontend/logo/tardigrade3-light.svg">
+          <img src="./paper-trans-to-html/frontend/logo/tardigrade3.svg" alt="Tardigrade Logo" width="40" height="40">
+        </picture>
+      </td>
+      <td align="left" valign="middle">
+        <h2 style="font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', '等线', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade 论文阅读器 · PDF 转 HTML</h2>
+      </td>
+    </tr>
+  </table>
+</div>
+
+
+Targigrade 是一个面向个人和小团队的论文阅读系统。它把 PDF 解析为可在浏览器中阅读的版式页面，并提供翻译、高亮、笔记、引用跳转、目录、阅读记录、论文共享、笔记导出和 AI 阅读辅助。
 
 **简体中文** | [English](./README_en.md)
 
@@ -19,7 +36,7 @@
     "primaryTextColor": "#26333f",
     "primaryBorderColor": "#d3e0ee",
     "lineColor": "#c9d8e8",
-    "textColor": "#26333f",
+    "textColor": "#9fc5e8",
     "cScale0": "#e5eef8",
     "cScale1": "#f7eee7",
     "cScale2": "#e5eef8",
@@ -27,7 +44,7 @@
     "cScaleLabel1": "#3b302a",
     "cScaleLabel2": "#26333f"
   },
-  "themeCSS": ".timeline text { fill: #26333f !important; font-size: 14px !important; font-weight: 500 !important; line-height: 1.5 !important; } .timeline .section-title, .timeline text.sectionTitle, .timeline .section { fill: currentColor !important; opacity: 0.65 !important; font-weight: 600 !important; } .timeline-node circle { fill: #eef4fa !important; stroke: #bcd1e6 !important; } .timeline-node line, .timeline .lineWrapper line { stroke: currentColor !important; opacity: 0.25 !important; } .timeline-title, .timeline text.timeline-title, text.timeline-title, .chartTitleText, .flowchartTitleText, text.title { fill: currentColor !important; font-size: 17px !important; font-weight: 600 !important; }"
+  "themeCSS": ".timeline .section-title, .timeline text.sectionTitle, .timeline .section { fill: currentColor !important; opacity: 0.65 !important; font-weight: 600 !important; } .timeline-node circle { fill: #eef4fa !important; stroke: #bcd1e6 !important; } .timeline-node line, .timeline .lineWrapper line { stroke: currentColor !important; opacity: 0.25 !important; }"
 }}%%
 timeline
     title Tardigrade Paper Reader 更新时间表
@@ -77,36 +94,35 @@ timeline
              : 配置改为环境变量方式
              : Agent 辅助阅读改为异步
              : LLM 服务商增加
+        12/14 : 增加论文文件夹收纳功能
+              : 繁体中文目标语言修正为 zh-HK
+        12/16 : Agent 技能与工具拆分
+              : 新增文献核验 skill
+              : OCR 路径上标引用解析
+              : 图片 / 公式 / 表格笔记
+        12/17 : 对话上下文改为目录 + 笔记
+              : 按需加载论文内容
+              : LLM 接口改为 Responses
+              : 支持图片输入
+              : 目录提取合并进 Agent
+              : 每 10 页提取标题
+              : 页面元素可加入会话
+              : Agent skill 全部异步
 ```
 
 <details>
 <summary>📋 查看详细更新说明（点击展开）</summary>
 
 1. [26/10/8] surya 解析与pymupdf解析分离，解析pdf和渲染路径独立，解决了surya解析时公式和图片重影问题，增加表格渲染
-   
-   <center>
-    <img src="./function_display/formulas.png" width=400px><img src="./function_display/tables.png" width=400px>
-   </center>
 
 2. [26/10/8] 增加了多种翻译目标语言
-   
-   <center>
-   <img src="./function_display/translate.png" width=400px>
-   </center>
 
 3. [26/10/8] ai辅助阅读增加 markdown 样式渲染。
 4. [26/10/11] 增加 Unlimited-OCR 解析和渲染路径，调整表格渲染样式为三线表。
-   
-   <center><img src="./function_display/table-style.png" width=400px></center>
 
 5. [26/10/16] 为本地pymupdf解析/surya解析/unlimited-ocr解析增加了参考文献链接显示功能，避免查找繁琐。unlimited-ocr解析不稳定（unlimited-ocr在26/10/14更新后好像没有之前好用了）。
-   
-   <center><img src="./function_display/citation2.png" width=400px></center>
-   <center><img src="./function_display/citation3.png" width=400px></center>
 
 6. [26/10/30] a. 增加本地解析方案，使用pymupdf+OXR的版面分析模型+量化后的texify+SLANet，对latex代码编译的pdf有效；b. 优化参考文献显示功能，信息卡片持久显示和作者-年份引用显示效果；c. 翻译功能，翻译卡片可显示公式。
-   
-   <center><img src="./function_display/translate-formula2.png" width=400px></center>
 
 7. [26/11/7] a. Unlimited-OCR增加官网api调用；b. 增加ai辅助阅读时的agent功能，可以通过聊天找到论文相关内容/笔记位置 和 帮助写入笔记内容；c. 更换logo（水熊虫三角立体艺术拼接风格）
 
@@ -121,6 +137,10 @@ timeline
 12. [26/12/5] 通信模块传输层更改为 TLS 1.3 + 混合密钥交换；密钥存储改为摘要入库，存储hash后的密钥；文献核验弹窗；辅助阅读弹窗拖动调节功能；胶囊卡片动画修补
 
 13. [26/12/8] MongoDB数据存储设计优化；配置环境变量方式改变；agent辅助阅读改为异步；LLM服务商增加。
+
+14. [26/12/14] 增加阅读论文文件夹收纳功能；翻译目标语言繁体中文修正为zh-HK；
+15. [26/12/16] Agent 技能和工具拆分，新增文献核验skill；unlimited-ocr解析路径参考文献的上标引用格式解析和资料显示；图片、公式和表格笔记功能；
+16. [26/12/17] 辅助对话上下文改为目录+笔记，agent根据对话内容按需加载论文内容，llm接口改为responses，支持图片输入；LLM目录提取合并进agent，并且改为每10页输入提取标题，避免超长文档全部载入上下文窗口和适应上下文窗口没有那么长的本地小模型；可以选择阅读页上的元素加入到会话中；agent所有skill执行均改变为异步。
 
 </details>
 
@@ -142,12 +162,14 @@ flowchart TB
 
     subgraph AG["⑤ Agent 运行时 · backend/agents"]
         AG1["运行时 agent.py<br/>工具循环 · 对话历史清理与管理"]
-        AG2["LLM 接入 llm.py<br/>流式 · tool_calls · 三套配置"]
-        AG3["技能 · 辅助阅读<br/>写整理卡片 · 定位页 / 笔记"]
+        AG2["LLM 接入 llm.py<br/>Responses API · 流式 · 工具调用"]
+        AG3["技能 · 辅助阅读<br/>目录 + 按需读章节 · 定位"]
         AG4["技能 · 笔记导出<br/>核验文献 · 生成报告"]
         AG5["技能 · 笔记图片<br/>生成绘图代码"]
-        AG6["技能 · 通信桥<br/>transfer key · 消费 / 回包"]
-        AG1 ~~~ AG2 ~~~ AG3 ~~~ AG4 ~~~ AG5 ~~~ AG6
+        AG6["技能 · 通信桥<br/>Transfer Key · 消费 / 回包"]
+        AG7["技能 · 目录提取<br/>每 10 页识别标题"]
+        AG8["技能 · 文献核验<br/>提取元数据 · 学术库检索"]
+        AG1 ~~~ AG2 ~~~ AG3 ~~~ AG4 ~~~ AG5 ~~~ AG6 ~~~ AG7 ~~~ AG8
     end
 
     subgraph CORE[" "]
@@ -169,7 +191,7 @@ flowchart TB
         subgraph APP["② 应用层 · FastAPI 单体 app.py"]
             A1["HTTP API + 静态托管<br/>AuthGate 门禁 · 302 / 401"]
             A2["账号 / 会话 / 偏好<br/>auth.py · settings.py · PBKDF2"]
-            A3["接口分组<br/>docs · anno · translate · ai · share"]
+            A3["server/api 按域拆分<br/>auth · papers · reading · sharing · toc<br/>ai · export · transfer · translate · system"]
             A1 ~~~ A2 ~~~ A3
         end
         subgraph STOR["④ 存储层 · storage / mongo_store"]
@@ -183,12 +205,12 @@ flowchart TB
 
     subgraph INFRA["⑦ 外部服务 · 解析服务 / 沙盒 / 通信模块 / 数据库"]
         I4["LLM 服务<br/>Ollama · vLLM · SGLang"]
-        I3[("MongoDB · GridFS<br/>九集合 + 插图本体")]
+        I3[("MongoDB · GridFS<br/>论文 / 阅读 / 账号与插图数据")]
         I6["Surya 2 服务<br/>surya_doc_parse_service"]
         I7["Unlimited-OCR 服务<br/>unlimited_ocr_service · 官网 API"]
         I1["draw-sandbox :8090<br/>绘图沙盒"]
         I2["agent_comm_service<br/>Redis Streams · 通信网关"]
-        I5["学术检索<br/>OpenAlex · Semantic Scholar"]
+        I5["学术检索<br/>OpenAlex · Crossref · arXiv · 网页搜索"]
     end
 
     %% ── 表示层 → 应用层 ──
@@ -230,6 +252,8 @@ flowchart TB
     AG1 ==> AG4
     AG1 ==> AG5
     AG1 ==> AG6
+    AG1 ==> AG7
+    AG1 ==> AG8
 
     %% ── Agent 技能 → 能力层（复用） ──
     AG3 -.->|"复用 ai_read"| C5
@@ -260,7 +284,7 @@ flowchart TB
     classDef dbN fill:#2e3a45,stroke:#2e3a45,stroke-width:1.2px,color:#eef2f6
 
     class FE1,FE2,FE3,FE4,FE5,FE6 feN;
-    class AG1,AG2,AG3,AG4,AG5,AG6 agN;
+    class AG1,AG2,AG3,AG4,AG5,AG6,AG7,AG8 agN;
     class C1,C2,C3,C4,C5,C6 capN;
     class A1,A2,A3 appN;
     class S1,S2,S3 stoN;
@@ -296,7 +320,7 @@ flowchart TB
 			<td align="center"><strong>🖥️ 本地解析</strong><br><sub>pymupdf + OXR + texify + SLANet</sub></td>
 			<td>不依赖显卡和外部服务，装好即用<br><sub>模型需预先下载，见 <a href="./paper-trans-to-html/backend/pdf_parser/local_parse_pipeline/README.md">local_parse_pipeline/README.md</a></sub></td>
 			<td>
-				<ul>
+				<ul style="font-size: 0.9em;">
 					<li>文字按 PDF 原始行框、字号、字体、颜色还原</li>
 					<li>自动提取插图（内嵌图片与矢量图表），过滤整页背景、过小贴图</li>
 					<li>独立公式与行内公式靠字体识别 + texify 转换</li>
@@ -308,7 +332,7 @@ flowchart TB
 			<td align="center"><strong>📄 Surya</strong><br><sub>Surya 2 推理服务</sub></td>
 			<td>接入服务端版面分析与整页识别<br><sub>部署方式见 <code>services/surya_doc_parse_service</code></sub></td>
 			<td>
-				<ul>
+				<ul style="font-size: 0.9em;">
 					<li>按版面分块还原阅读顺序，插图自动裁剪保存</li>
 					<li>表格保留结构，公式识别为 LaTeX 并渲染成数学公式</li>
 					<li>电子版论文以原始精确版式为准，扫描件用识别结果还原</li>
@@ -320,7 +344,7 @@ flowchart TB
 			<td align="center"><strong>🔍 Unlimited-OCR</strong><br><sub>Unlimited-OCR 推理服务 / 官网 API</sub></td>
 			<td>本地服务部署见 <code>services/unlimited_ocr_service</code>；本地部署不存在时自动切换官网 API<br><sub>API 需在百度智能云平台创建应用，配置 <code>config.json</code> 中 <code>unlimited_ocr_online_api_key</code> 和 <code>unlimited_ocr_online_secret_key</code></sub></td>
 			<td>
-				<ul>
+				<ul style="font-size: 0.9em;">
 					<li>Unlimited-OCR 模型做版面分析、文本和图表的检测与识别</li>
 					<li>逐页识别，覆盖文本、图片和表格</li>
 				</ul>
@@ -332,18 +356,18 @@ flowchart TB
 
 ## MongoDB 数据存储
 
-论文数据全部存放在 MongoDB（部署方式见 `services/mongo_configuration/`）。默认只监听本机，只有本机上的应用能连，更适合个人或小型实验室使用。
+论文数据优先存放在 MongoDB（部署方式见 `services/mongo_configuration/`）。默认只监听本机，只有本机上的应用能连，更适合个人或小型实验室使用。
 
 存放内容：
 
-- **论文** —— 元数据、页数、阅读进度与状态，以及论文归属的账号；
-- **版式数据与插图** —— 解析结果与论文插图，重启、重建容器、换机器都不会丢；
-- **高亮 / 笔记 / 译文 / 参考文献检查** —— 标注与译文缓存，相同句子不重复翻译；
-- **账号与会话** —— 登录账号（口令加盐哈希存储）、登录会话（过期自动清理）、每个账号各自的偏好与 LLM 配置。
+- **论文与阅读** —— 论文元数据、归属、共享、目录和阅读状态；阅读进度按“论文 × 用户”独立保存；
+- **版式数据与插图** —— 解析后的逐页版式、分语言译文与论文插图，重启、重建容器、换机器都不会丢；
+- **标注与核验** —— 高亮、笔记、所选句译文及参考文献核验结果，相同句子不重复翻译；
+- **账号与会话** —— 登录账号（口令加盐哈希存储）、登录会话（过期自动清理），以及账号各自的偏好与最多三套 LLM 配置。
 
-数据按账号隔离：每个账号只能看到并操作自己上传的论文。
+部分旧版集合保留用于兼容读取或升级迁移。数据按账号隔离：每个账号只能看到并操作自己上传或获得共享权限的论文。
 
-数据库没启动也能正常用：应用会自动回退到本地文件存储并在页面上提示，点「重试连接」即可切回数据库，不用重启服务。
+数据库未启动时，应用会自动回退到本地 JSON 存储并在页面提示；点「重试连接」即可切回数据库，无需重启服务。
 
 ## Agent 通信模块
 使用Redis数据库存储消息和传递的数据，使用redis streams传递消息，外部agent通过持有transfer key通过通信应用发消息给 tardigrade reader agent 调取对应账户内的论文内容和笔记。
@@ -361,7 +385,13 @@ flowchart TB
 
 ## LLM 设置
 LLM 设置预设了 <img src="./paper-trans-to-html/frontend/logo/provider/openai-white.svg"> `OpenAI`、<img src="./paper-trans-to-html/frontend/logo/provider/anthropic-white.svg"> `Anthropic`、<img src="./paper-trans-to-html/frontend/logo/provider/deepseek-color.svg"> `Deepseek`、<img src="./paper-trans-to-html/frontend/logo/provider/grok-white.svg"> `Grok`、<img src="./paper-trans-to-html/frontend/logo/provider/qwen-color.svg"> `Qwen`、<img src="./paper-trans-to-html/frontend/logo/provider/google-color.svg"> `Google` 和 `本地自建模式` 可供选择。
-> 实现上来说没有固定base url，可以任意选择，能够保存的设置只有3套 。
+> 实现上来说没有固定base url，可以任意选择，能够保存的设置只有3套。
+
+## 辅助阅读会话和LLM目录提取
+
+辅助阅读会话的上下文工程采用固定上下文+按需加载论文正文段落的方式。固定上下文是指论文目录+笔记+整理笔记内容，agent会根据用户输入的问题去按需加载论文相关的段落，减少token消耗。另外，可以通过选择论文页面上的元素加入到辅助阅读会话的上下文中。
+
+LLM目录提取合并到agent技能中，每10页输入提取，避免超长文档输入和适用于上下文窗口较短的本地部署模型。
 
 ## 使用功能
 
@@ -423,8 +453,8 @@ Agent 导出笔记图片需要启动沙盒容器 `services/draw_sandbox_service`
 - [x] ~~unlimited-ocr解析后端优化~~
 - [x] ~~笔记导出功能~~
 - [x] ~~Agent通信模块设计~~
-- [ ] Agent功能优化
-- [ ] 应用内部代码优化
+- [x] ~~Agent功能优化~~
+- [x] ~~应用内部代码优化~~
 - [ ] 笔记导入功能
 
 <!-- https://github.com/MarcYugo/tardigrade-paper-reader -->

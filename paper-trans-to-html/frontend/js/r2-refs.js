@@ -277,7 +277,7 @@ window.R2Refs = function (deps) {
 
   /* 文献核验状态：**只用图标**展示（文字说明只放在 title 里，不占卡片版面）。
      ✓ 核验通过 / ✕ 核验不通过 / ? 待核验 —— 数据来自 `entries[i].verify`
-     （后端 `backend/ref_verify.py`，跟论文数据一起存）。 */
+     （后端 `backend/notes_out/ref_verify.py`，跟论文数据一起存）。 */
   const VERIFY_STATE = {
     passed: { icon: "✓", cls: "v-ok", label: "核验通过" },
     failed: { icon: "✕", cls: "v-bad", label: "核验不通过" },

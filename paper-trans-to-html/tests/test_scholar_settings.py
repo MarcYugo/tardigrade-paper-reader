@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from backend.agents.skills import note_out as agent
-from backend import refs_search as rs
+from backend.notes_out import refs_search as rs
 from backend.settings import SettingsStore
 
 _ENV_NAMES = ("OPENALEX_API_KEY", "SCHOLARLY_MAILTO",

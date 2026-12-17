@@ -317,5 +317,32 @@ class ConfirmationAndHistoryTest(unittest.TestCase):
         self.assertEqual([m["role"] for m in tr.seen], ["user"])
 
 
+class ResponsesReasoningTest(unittest.TestCase):
+    def test_tool_loop_keeps_reasoning_items_for_next_round(self):
+        reasoning = {"type": "reasoning", "id": "rs-1",
+                     "content": [{"type": "reasoning_text", "text": "想"}],
+                     "encrypted_content": "enc"}
+        rounds = [[{"type": "completion",
+                    "message": {"content": None,
+                                "tool_calls": [_call("echo", {"text": "x"})],
+                                "_responses_items": [reasoning]}}],
+                  _text("完成")]
+        _events, fake = _run(rounds, execute=lambda n, a: {"ok": True})
+        assistant = [m for m in fake.requests[1]["messages"]
+                     if m.get("role") == "assistant"][-1]
+        self.assertEqual(assistant["_responses_items"], [reasoning])
+
+    def test_balanced_history_keeps_responses_items(self):
+        reasoning = {"type": "reasoning", "id": "rs-1", "encrypted_content": "enc"}
+        msgs = [
+            {"role": "assistant", "content": None,
+             "tool_calls": [_call("echo", {}, cid="call-1")],
+             "_responses_items": [reasoning]},
+            {"role": "tool", "tool_call_id": "call-1", "content": "{}"},
+        ]
+        out = balanced_history(msgs)
+        self.assertEqual(out[0]["_responses_items"], [reasoning])
+
+
 if __name__ == "__main__":
     unittest.main()

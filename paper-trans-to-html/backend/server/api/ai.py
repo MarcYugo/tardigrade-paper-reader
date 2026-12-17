@@ -8,18 +8,26 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from ... import paper_sections
 from ...agents.llm import LlmUnavailable
 from ...agents.skills.ai_read import reply_agent_stream_async
+from ...notes_out import build_figures
 from ...translate import Translator
 from .. import ai_chat, runtime
 from ..deps import doc_access, require_user
 from ..factories import translator_for
-from ...ai_read import (article_text, build_summary, clean_notes, clean_summary,
-                        notes_fingerprint, summary_empty)
+from ...ai_read import (build_summary, build_summary_async, clean_notes,
+                        clean_summary, notes_fingerprint, summary_empty)
 
 
 router = APIRouter()
 log = logging.getLogger("uvicorn.error")
+
+# 对话上下文里的论文配图（每轮都会随上下文发给模型）：张数 / 单张 / 合计上限
+# （字节为图像原始大小；base64 后约 ×1.33）。太多太大既拖慢请求也烧 token。
+AI_CONTEXT_IMAGES = 12
+AI_CONTEXT_IMAGE_KB = 2048
+AI_CONTEXT_IMAGES_KB = 12288
 
 
 def _ai_doc_notes(doc_id: str) -> list[dict]:
@@ -37,6 +45,39 @@ def _ai_doc_data(doc_id: str) -> dict:
     except Exception as exc:
         log.warning("AI 对话：读取 %s 的文档失败（%s）", doc_id, exc)
         return {}
+
+
+def _ai_paper_images(doc_id: str, doc: dict) -> list[dict]:
+    """论文配图 → 对话上下文的图片（data URL + 页码/图注标签）。
+
+    复用导出的 `build_figures()`（`store.get_image()` → GridFS / 磁盘），但把张数与
+    体积压得更小：这些图每轮对话都会随上下文发出。返回 `[{"url", "label"}]`，
+    无配图 / 读图失败返回空列表（对话照常进行）。
+    """
+    if not doc:
+        return []
+    try:
+        figures = build_figures(
+            doc, store=runtime.store, doc_id=doc_id, include_data=True,
+            max_images=AI_CONTEXT_IMAGES, max_image_kb=AI_CONTEXT_IMAGE_KB,
+            max_total_kb=AI_CONTEXT_IMAGES_KB)
+    except Exception as exc:
+        log.warning("AI 对话：读取 %s 的配图失败（%s）", doc_id, exc)
+        return []
+    rows: list[dict] = []
+    for item in figures.get("items") or []:
+        url = item.get("data_url")
+        if not isinstance(url, str) or not url:
+            continue
+        kind = item.get("kind") or "Figure"
+        label = f"第 {item.get('page')} 页 · {kind} · {item.get('file')}"
+        caption = " ".join(str(item.get("caption") or "").split())
+        if caption:
+            label += " · 图注：" + caption[:300]
+        rows.append({"url": url, "label": label})
+    if rows:
+        log.info("AI 对话：为 %s 带上 %d 张论文配图", doc_id, len(rows))
+    return rows
 
 
 def _ai_stale(rec: dict) -> bool:
@@ -96,8 +137,8 @@ async def api_ai_summary(request: Request, doc_id: str, payload: dict = Body(def
     if ai.get("summary") and not payload.get("force") and not _ai_stale(rec):
         return _ai_state(rec, tr)          # 笔记没变，不重复花 token
     try:
-        summary = await run_in_threadpool(
-            build_summary, tr, title=rec.get("title") or "", notes=notes,
+        summary = await build_summary_async(
+            tr, title=rec.get("title") or "", notes=notes,
             pages=int(rec.get("num_pages") or 0),
             progress=float((runtime.store.get_reading(doc_id, user["username"]) or {})
                            .get("progress") or 0),
@@ -143,9 +184,12 @@ def api_ai_summary_save(request: Request, doc_id: str, payload: dict = Body(...)
 
 @router.post("/api/doc/{doc_id}/ai/chat")
 async def api_ai_chat(request: Request, doc_id: str, payload: dict = Body(...)):
-    """论文阅读 Agent：带着整篇正文、公式、笔记与整理回答，可把内容写进右侧整理卡片并定位内容。
+    """论文阅读 Agent：带目录、笔记、整理与配图回答，可按需读取章节并定位内容。
 
-    正文由服务端从文档数据里现拼；公式位置在正文里是空格，对应的 LaTeX 附在每页末尾。
+    上下文默认只给论文目录（不再每轮塞整篇正文）；Agent 根据笔记与目录自行选择
+    章节，通过 `read_section` / `read_page` 把相关正文加载进会话。
+    论文配图（`pages[].images`，带页码 / 图注标签）也一并放进会话上下文（上限见
+    `AI_CONTEXT_IMAGES` 等常量），模型通过 Responses API 的 `input_image` 看到它们。
     Agent 写内容时走 `add_note_to_summary`：按分区追加到**右侧「笔记整理」卡片**，
     不新建笔记。
 
@@ -166,7 +210,13 @@ async def api_ai_chat(request: Request, doc_id: str, payload: dict = Body(...)):
     ai = dict(rec.get("ai") or {})
     history = ai.get("chat") or []
     doc = await run_in_threadpool(_ai_doc_data, doc_id)
-    article = await run_in_threadpool(article_text, doc)
+    sections = await run_in_threadpool(
+        paper_sections.build_sections, doc, rec.get("toc") or [])
+    outline = paper_sections.outline_text(sections)
+    state = ai.get("chat_state") if isinstance(ai.get("chat_state"), dict) else {}
+    loaded_sections = paper_sections.section_refs(
+        sections, state.get("loaded_sections") or [])
+    paper_images = await run_in_threadpool(_ai_paper_images, doc_id, doc)
     stored_anno = await run_in_threadpool(runtime.store.get_annotations, doc_id)
     try:
         pending_navigation = ai_chat.normalize_pending_navigation(
@@ -178,7 +228,7 @@ async def api_ai_chat(request: Request, doc_id: str, payload: dict = Body(...)):
     notes = ai_chat.merge_notes(
         clean_notes(payload.get("notes")) or (ai.get("notes") or []), stored_anno)
     execute_tool = ai_chat.build_tool_executor_async(
-        doc=doc, anno=stored_anno, ai=ai, doc_id=doc_id,
+        doc=doc, sections=sections, anno=stored_anno, ai=ai, doc_id=doc_id,
         pending_navigation=pending_navigation, navigation_answer=navigation_answer)
     try:
         # 这一步就把能提前发现的错误（没配 LLM / 没内容 / 参数不对）抛出来，
@@ -186,10 +236,12 @@ async def api_ai_chat(request: Request, doc_id: str, payload: dict = Body(...)):
         chunks = reply_agent_stream_async(
             tr, title=rec.get("title") or "", notes=notes,
             summary=ai.get("summary"), history=history,
-            message=message, article=article,
+            message=message, outline=outline,
+            loaded_sections=loaded_sections,
             execute_tool=execute_tool,
             pending_navigation=pending_navigation,
-            navigation_answer=navigation_answer)
+            navigation_answer=navigation_answer,
+            images=paper_images or None)
     except LlmUnavailable as exc:
         # 只给原因：前端会自己加上「对话失败：」前缀（不然会重复）
         raise HTTPException(503, str(exc)) from exc
@@ -209,5 +261,6 @@ def api_ai_chat_reset(request: Request, doc_id: str):
     rec, _perm = doc_access(request, doc_id, "write")
     ai = dict(rec.get("ai") or {})
     ai["chat"] = []
+    ai.pop("chat_state", None)             # 已读章节也一起清掉
     runtime.store.update_record(doc_id, ai=ai)
     return {"ok": True, "chat": []}

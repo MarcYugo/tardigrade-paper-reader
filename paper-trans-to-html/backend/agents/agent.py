@@ -37,9 +37,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from functools import partial
@@ -130,6 +132,29 @@ def sanitize_tool_calls(calls: Any) -> list[dict]:
     return out
 
 
+def _has_message_content(value: Any) -> bool:
+    """消息内容是否非空（字符串去空白；多模态分片数组只要有东西就算非空）。"""
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+def _assistant_tool_message(parts: list[str], calls: list[dict],
+                            response: dict | None) -> dict:
+    """写回历史的 assistant 消息。
+
+    Responses API 下思考模型的 `reasoning` 项必须原样回传（否则下一轮上游 400），
+    `LlmClient` 把它们挂在 message 的 `_responses_items` 上，这里原样带进历史。
+    """
+    message: dict[str, Any] = {"role": "assistant",
+                               "content": "".join(parts) or None,
+                               "tool_calls": calls}
+    reasoning = (response or {}).get("_responses_items")
+    if isinstance(reasoning, list) and reasoning:
+        message["_responses_items"] = reasoning
+    return message
+
+
 def balanced_history(msgs: list[dict]) -> list[dict]:
     """兜底修复工具消息历史：`tool_calls` 与 `tool` 消息必须严格成对。
 
@@ -161,10 +186,13 @@ def balanced_history(msgs: list[dict]) -> list[dict]:
             j += 1
         kept = [c for c in calls if str(c.get("id")).strip() in answered]
         if kept:
-            out.append({"role": "assistant", "content": m.get("content"),
-                        "tool_calls": kept})
+            row = {"role": "assistant", "content": m.get("content"),
+                   "tool_calls": kept}
+            if m.get("_responses_items"):
+                row["_responses_items"] = m["_responses_items"]
+            out.append(row)
             out.extend(answered[str(c.get("id")).strip()] for c in kept)
-        elif (m.get("content") or "").strip():
+        elif _has_message_content(m.get("content")):
             out.append({"role": "assistant", "content": m.get("content")})
         i = j
     return out
@@ -226,6 +254,75 @@ def blocking_completion(llm) -> Completion:
             event["usage"] = usage
         yield event
     return complete
+
+
+def async_completion(llm) -> AsyncCompletion:
+    """异步适配器：`AsyncLlmClient.chat_completion` → 循环要的异步事件流。
+
+    同样每次请求前过 `balanced_history()`；兼容返回普通 dict 的同步替身
+    （测试/自定义客户端），`inspect.isawaitable` 判断后按需 await。
+    """
+    async def complete(system: str, messages: list[dict], tools: list[dict],
+                       temperature: float) -> AsyncIterator[dict]:
+        convo = balanced_history(list(messages))
+        call = llm.chat_completion
+        if inspect.iscoroutinefunction(call):
+            result = call(system, convo, tools=tools or None,
+                          temperature=temperature)
+        else:
+            # 传入的是同步客户端（兼容旧调用方）：放线程里跑，别阻塞事件循环
+            result = await asyncio.to_thread(
+                call, system, convo, tools=tools or None,
+                temperature=temperature)
+        if inspect.isawaitable(result):
+            result = await result
+        event = {"type": "completion", "message": result}
+        usage = getattr(llm, "last_usage", None)
+        if isinstance(usage, dict):
+            event["usage"] = usage
+        yield event
+    return complete
+
+
+def run_coro_sync(coro):
+    """把协程同步跑完（给保留的同步包装函数用）。
+
+    当前线程没有运行中的事件循环 → 直接 `asyncio.run`；已有循环（在异步代码里
+    调用同步包装）→ 放到临时线程里跑，避免
+    `asyncio.run() cannot be called from a running event loop`。
+
+    结束前会回收本事件循环的共享异步 HTTP 连接池（每次 `asyncio.run` 都是新循环，
+    不回收会残留 keep-alive 连接）。
+    """
+    async def _run():
+        try:
+            return await coro
+        finally:
+            try:
+                from .llm import close_async_clients
+                await close_async_clients()
+            except Exception:
+                pass
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_run())
+
+    box: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            box["value"] = asyncio.run(_run())
+        except BaseException as exc:      # 原样抛回调用方
+            box["error"] = exc
+
+    thread = threading.Thread(target=_runner, name="run-coro-sync", daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
 
 
 # =====================================================================
@@ -445,9 +542,7 @@ def run_tool_loop(*, complete: Completion, system: str, messages: list[dict],
             raise LlmUnavailable("模型返回的工具调用数超出限制")
 
         # 关键：写回历史的 assistant 消息里有几个 tool_call，就必须补几条 tool 消息。
-        msgs.append({"role": "assistant",
-                     "content": "".join(parts) or None,
-                     "tool_calls": calls})
+        msgs.append(_assistant_tool_message(parts, calls, response))
         for call in calls:
             name = _call_name(call)
             call_id = str(call.get("id") or "")
@@ -594,9 +689,7 @@ async def run_tool_loop_async(*, complete: AsyncCompletion, system: str,
         if max_per_round and len(calls) > int(max_per_round):
             raise LlmUnavailable("模型返回的工具调用数超出限制")
 
-        msgs.append({"role": "assistant",
-                     "content": "".join(parts) or None,
-                     "tool_calls": calls})
+        msgs.append(_assistant_tool_message(parts, calls, response))
         for call in calls:
             name = _call_name(call)
             call_id = str(call.get("id") or "")
@@ -659,6 +752,6 @@ async def run_tool_loop_async(*, complete: AsyncCompletion, system: str,
 
 
 __all__ = ["Skill", "run_tool_loop", "run_tool_loop_async",
-           "stream_completion", "stream_completion_async",
-           "blocking_completion", "sanitize_tool_calls", "balanced_history",
-           "validate_tool_args", "tool_content"]
+           "stream_completion", "stream_completion_async", "async_completion",
+           "blocking_completion", "run_coro_sync", "sanitize_tool_calls",
+           "balanced_history", "validate_tool_args", "tool_content"]

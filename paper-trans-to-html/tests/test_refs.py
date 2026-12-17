@@ -613,6 +613,67 @@ class UnlimitedOcrReferenceTest(unittest.TestCase):
         self.assertTrue(result["entries"][1]["text"].startswith("Victor Barres"))
         self.assertEqual(result["links"][0]["refs"], [1])
 
+    def test_superscript_numeric_citations_map_to_entries(self):
+        """unlimited_ocr 的上标引用（`^{1,2}` / `^{3-4}` / `^{[2]}`）要能标卡片。"""
+        body_text = "Prior work, ^{1,2} and ^{3-4} and ^{[2]}."
+        body = _text("p0b0", body_text, 20)
+        body["kind"] = "text"
+        body["math"] = []
+        for token in ("^{1,2}", "^{3-4}", "^{[2]}"):
+            a = body_text.index(token)
+            body["math"].append({"a": a, "b": a + len(token), "latex": token})
+        doc = {
+            "parser": "unlimited_ocr",
+            "parser_info": {"links_total": 0},
+            "pages": [{
+                "texts": [
+                    body,
+                    *[dict(_text(f"p0b{i}", f"{i}. Paper {i}, 202{i}.", 40 + i * 20),
+                          kind="reference")
+                      for i in range(1, 5)],
+                ],
+            }],
+        }
+
+        result = build_refs(doc)
+
+        self.assertEqual(
+            [(link["token"], link["nums"], link["refs"])
+             for link in result["links"]],
+            [("^{1,2}", [1, 2], [0, 1]),
+             ("^{3-4}", [3, 4], [2, 3]),
+             ("^{[2]}", [2], [1])],
+        )
+
+    def test_superscript_math_exponent_and_formula_intervals_not_citations(self):
+        """数学指数 `x^{2}` 与公式区间 `[0,1]` 不能被误当文献引用。"""
+        body_text = "Let x^{2} and value \\in [0,1], see ^{3}."
+        body = _text("p0b0", body_text, 20)
+        body["kind"] = "text"
+        body["math"] = []
+        for token in ("x^{2}", "[0,1]", "^{3}"):
+            a = body_text.index(token)
+            body["math"].append({"a": a, "b": a + len(token), "latex": token})
+        doc = {
+            "parser": "unlimited_ocr",
+            "parser_info": {"links_total": 0},
+            "pages": [{
+                "texts": [
+                    body,
+                    *[dict(_text(f"p0b{i}", f"{i}. Paper {i}, 202{i}.", 40 + i * 20),
+                          kind="reference")
+                      for i in range(1, 5)],
+                ],
+            }],
+        }
+
+        result = build_refs(doc)
+
+        self.assertEqual(
+            [(link["token"], link["nums"], link["refs"])
+             for link in result["links"]],
+            [("^{3}", [3], [2])],
+        )
 
 
 if __name__ == "__main__":

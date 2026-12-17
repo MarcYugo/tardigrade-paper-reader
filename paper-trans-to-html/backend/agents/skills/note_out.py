@@ -23,13 +23,13 @@
 把整张列表（上限 `MAX_AUTO_VERIFY` 条、并发 `AUTO_VERIFY_WORKERS` 条、
 总时长 `AUTO_VERIFY_DEADLINE` 秒）逐条查一遍：每条按
 **OpenAlex → Crossref → arXiv → 网页搜索** 顺序检索，达到阈值（默认 0.68）即停；
-全都没通过时保留置信度最高的那一条（实现见 `backend/refs_search.py`）。
+全都没通过时保留置信度最高的那一条（实现见 `backend/notes_out/refs_search.py`）。
 统计「检索到且信息对得上」
 （verified + likely）的条数写进报告的 `references_stats`；模型只负责复核
 其中没过的那几条（最多 4 条），不再由它挑「值得核验的」。
 环境变量 `NOTE_OUT_VERIFY_ALL=0` 可关闭全量核验（离线环境/测试用）。
 
-**核验结果只有一份**：与阅读页（`backend/ref_verify.py`）共用 `refverify` 存储
+**核验结果只有一份**：与阅读页（`backend/notes_out/ref_verify.py`）共用 `refverify` 存储
 （按原文哈希对齐、存原始证据）。先看阅读页再导出，导出直接复用、不再联网；
 反过来（先导出再打开阅读页）也一样能看到结果。复用规则：`verified` / `likely`
 永久复用，`not_found` 复用 7 天，`unverified` 下次重查。
@@ -55,7 +55,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import time
@@ -66,90 +68,21 @@ import httpx
 
 from ... import locks
 from ...envfile import env_value as _env_value
-from ..agent import Skill, blocking_completion, run_tool_loop
+from ..agent import (Skill, async_completion, blocking_completion,
+                     run_coro_sync, run_tool_loop, run_tool_loop_async)
 from ..llm import LlmClient, LlmUnavailable
-from .note_out_links import _clean_code_url, _valid_code_url, extract_code_links
-from .note_out_parse import (_find_arxiv, _find_doi, _find_year, _guess_authors,
-                             _guess_title, _norm_text, _title_key)
+from ..tools.note_out import NOTE_OUT_TOOLS
+from ..tools.note_out_links import (_clean_code_url, _valid_code_url,
+                                    extract_code_links)
+from ..tools.note_out_parse import (_find_arxiv, _find_doi, _find_year,
+                                    _guess_authors, _guess_title, _norm_text,
+                                    _title_key)
 
 log = logging.getLogger(__name__)
 
 # 学术库密钥的配置名（`.env` / 进程环境变量 / 账号设置都用这几个名字）
 CFG_OPENALEX = "OPENALEX_API_KEY"
 CFG_MAILTO = "SCHOLARLY_MAILTO"
-
-
-# =====================================================================
-#  工具声明
-# =====================================================================
-NOTE_OUT_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "verify_reference",
-            "description": (
-                "核验一条参考文献是否真实存在：按标题/作者/年份/DOI/arXiv 号，"
-                "依次检索 OpenAlex、Crossref、arXiv 与网页搜索（自动 DuckDuckGo，"
-                "也可配 Bing/Serper/Brave/Tavily）。"
-                "返回 verified（确认存在）/ likely（高度疑似）/ not_found（没查到）/ "
-                "unverified（网络不可用，无法判断）。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "reference_id": {
-                        "type": "integer",
-                        "description": "参考文献在导出列表里的编号（从 1 开始）",
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "文献标题；留空时按 reference_id 取导出列表里的原文",
-                    },
-                    "authors": {"type": "string", "description": "第一作者或作者串（可空）"},
-                    "year": {"type": "integer", "description": "发表年份（可空）"},
-                    "doi": {"type": "string", "description": "DOI（可空）"},
-                    "arxiv": {"type": "string", "description": "arXiv 编号，如 2301.12345（可空）"},
-                    "engine": {
-                        "type": "string",
-                        "enum": ["auto", "openalex", "crossref", "arxiv", "bing"],
-                        "description": (
-                            "用哪个检索源（可省略）。auto = OpenAlex→Crossref→arXiv→网页搜索，"
-                            "命中即停；openalex 覆盖广；crossref 适合有 DOI 的期刊/会议；"
-                            "arxiv 适合 CS/物理预印本；bing 用于技术报告/书籍/网页。"
-                        ),
-                    },
-                },
-                "required": ["reference_id"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "find_code_repository",
-            "description": (
-                "提取论文的代码仓库地址并确认可达：从正文/笔记里的 GitHub、GitLab、"
-                "Bitbucket、Hugging Face 链接中找；也可以按标题搜索 GitHub 仓库。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "已知的仓库地址（可空）"},
-                    "query": {
-                        "type": "string",
-                        "description": "搜索词（默认用论文标题；可空）",
-                    },
-                    "search_github": {
-                        "type": "boolean",
-                        "description": "正文里没找到时，是否按标题搜索 GitHub（默认 true）",
-                    },
-                },
-                "additionalProperties": False,
-            },
-        },
-    },
-]
 
 
 # =====================================================================
@@ -253,15 +186,15 @@ _UA = {
 #  配置：账号设置 → 进程环境变量 → 仓库里的 .env
 # =====================================================================
 # 读配置（`_cfg_value` / `_polite_mailto`）与限流熔断状态统一由
-# `backend/refs_search.py` 提供，见下面的 import。
+# `backend/notes_out/refs_search.py` 提供，见下面的 import。
 
 
 # =====================================================================
-#  参考文献检索（实现在 backend/refs_search.py）
+#  参考文献检索（实现在 backend/notes_out/refs_search.py）
 # =====================================================================
 # 阅读页（ref_verify）和导出共用同一套顺序检索：OpenAlex → Crossref →
 # arXiv → 网页搜索，命中即停；全都没通过时保留置信度最高的那一条。
-from ...refs_search import (  # noqa: F401,E402
+from ...notes_out.refs_search import (  # noqa: F401,E402
     CFG_MAILTO, CFG_OPENALEX, CFG_WEB_KEY, CFG_WEB_PROVIDER, CFG_WEB_URL,
     DEFAULT_ORDER, PASS_SCORE, PROBE_QUERY, WEB_DEFAULT_URLS,
     _arxiv_lookup, _arxiv_search, _cfg_value, _crossref_doi, _crossref_search,
@@ -623,7 +556,7 @@ def load_reference_cache(store, sections: dict, doc_id: str = "", *,
     if refresh or not doc_id or not store or not _ref_cache_enabled():
         return {}
     try:
-        from ... import ref_verify          # 延迟导入：避开包初始化时的循环
+        from ...notes_out import ref_verify  # 延迟导入：避开包初始化时的循环
         return ref_verify.load_evidence(
             store, doc_id, ref_verify.entries_from_sections(sections),
             reuse_failed_all=False)
@@ -641,7 +574,7 @@ def save_reference_cache(store, sections: dict, doc_id: str, evidence: dict | No
     if not doc_id or not store or not evidence or not _ref_cache_enabled():
         return False
     try:
-        from ... import ref_verify
+        from ...notes_out import ref_verify
         return ref_verify.save_evidence(
             store, doc_id, ref_verify.entries_from_sections(sections), evidence)
     except Exception:                        # 缓存写失败：下次重新核验即可
@@ -811,6 +744,69 @@ def _ev_similarity(ev: Any) -> float | None:
     return max(scores) if scores else None
 
 
+def _prefill_references(sections: dict, state: dict, *, store=None,
+                        doc_id: str = "", refresh_ref_cache: bool = False) -> None:
+    """进模型前的整张参考文献列表核验（阻塞；异步路径会放进工作线程）。"""
+    lock = _ref_lock(f"note-out-refcheck:{doc_id}") if doc_id else None
+    if lock is not None:
+        with lock:
+            _verify_with_cache(sections, state, store=store, doc_id=doc_id,
+                               cfg=state["scholar"] or None,
+                               refresh=refresh_ref_cache)
+    else:
+        _verify_with_cache(sections, state, store=store, doc_id=doc_id,
+                           cfg=state["scholar"] or None,
+                           refresh=refresh_ref_cache)
+
+
+async def run_note_out_agent_async(llm: LlmClient, *, paper: dict, sections: dict,
+                                   notes: dict, instructions: str = "",
+                                   verify_all: bool | None = None,
+                                   scholar: dict | None = None,
+                                   store=None, doc_id: str = "",
+                                   refresh_ref_cache: bool = False) -> dict:
+    """`run_note_out_agent()` 的异步版（LLM 请求走异步客户端，不占工作线程）。
+
+    参数与返回值与同步版完全一致；阻塞的参考文献核验 / 缓存落库用 `asyncio.to_thread`
+    放到工作线程，工具执行器由 `run_tool_loop_async` 自动放进线程池。
+    """
+    state: dict = {"references": {}, "code": None, "scholar": dict(scholar or {})}
+    if verify_all is None:
+        verify_all = _env_value("NOTE_OUT_VERIFY_ALL").lower() not in (
+            "0", "false", "no", "off")
+    if verify_all:
+        # 全量核验放在进模型之前：既能让报告给出准确条数，
+        # 也省掉「让模型自己挑哪几条去查」这一步（原本最多只能查 12 条）。
+        # 有 store/doc_id 时走缓存；同一篇论文并发导出只让一个请求联网核验。
+        await asyncio.to_thread(
+            _prefill_references, sections, state, store=store, doc_id=doc_id,
+            refresh_ref_cache=refresh_ref_cache)
+    system = SKILL.system_prompt
+    msgs: list[dict] = [{"role": "user",
+                         "content": _agent_context(paper, sections, notes,
+                                                   instructions, state)}]
+
+    def execute_tool(name: str, args: dict) -> dict:
+        return _execute_tool(name, args, paper=paper, sections=sections,
+                             notes=notes, state=state)
+
+    # 循环本身在统一运行时；导出只关心工具对 state 的副作用，事件不往外发。
+    async for _event in run_tool_loop_async(
+            complete=async_completion(llm), system=system, messages=msgs,
+            skill=SKILL, execute_tool=execute_tool):
+        pass
+
+    # 模型在工具循环里可能把某条 not_found 复核成 verified：把更新后的证据再存一次
+    if verify_all:
+        await asyncio.to_thread(
+            save_reference_cache, store, sections, doc_id,
+            state.get("references") or {},
+            cfg=state["scholar"] or None)
+    return await _synthesize_report_async(
+        llm, paper=paper, sections=sections, notes=notes, state=state,
+        instructions=instructions)
+
+
 def run_note_out_agent(llm: LlmClient, *, paper: dict, sections: dict,
                        notes: dict, instructions: str = "",
                        verify_all: bool | None = None,
@@ -819,7 +815,10 @@ def run_note_out_agent(llm: LlmClient, *, paper: dict, sections: dict,
                        refresh_ref_cache: bool = False) -> dict:
     """跑 Agent 工具循环，再生成**AI 分析部分**（不重写整份报告）。
 
-    `llm` 直接使用 `agents/llm.py` 的 `LlmClient`（不经过 `translate.Translator` 转发）。
+    同步包装：内部转调 `run_note_out_agent_async()`（LLM 请求同样走异步客户端），
+    供通信桥线程 / 测试等同步调用方使用。
+
+    `llm` 直接使用 `agents/llm.py` 的 `LlmClient`（或 `AsyncLlmClient`）。
     `paper` / `sections` / `notes` 都由 `note_out.py` 准备好（纯数据）；
     返回值只有 AI 能提供的部分：`summary` / `paper_overview` / `notes_analysis` /
     `references_stats` / `references_review` / `code_repositories` / `conclusion` /
@@ -839,47 +838,10 @@ def run_note_out_agent(llm: LlmClient, *, paper: dict, sections: dict,
     这篇论文的其它请求）直接复用、只查缺的那几条，不再每条都联网重查。
     `refresh_ref_cache=True` 强制忽略旧缓存重新核验（`NOTE_OUT_REF_CACHE=0` 可关掉缓存）。
     """
-    state: dict = {"references": {}, "code": None, "scholar": dict(scholar or {})}
-    if verify_all is None:
-        verify_all = _env_value("NOTE_OUT_VERIFY_ALL").lower() not in (
-            "0", "false", "no", "off")
-    if verify_all:
-        # 全量核验放在进模型之前：既能让报告给出准确条数，
-        # 也省掉「让模型自己挑哪几条去查」这一步（原本最多只能查 12 条）。
-        # 有 store/doc_id 时走缓存；同一篇论文并发导出只让一个请求联网核验。
-        lock = _ref_lock(f"note-out-refcheck:{doc_id}") if doc_id else None
-        if lock is not None:
-            with lock:
-                _verify_with_cache(sections, state, store=store, doc_id=doc_id,
-                                   cfg=state["scholar"] or None,
-                                   refresh=refresh_ref_cache)
-        else:
-            _verify_with_cache(sections, state, store=store, doc_id=doc_id,
-                               cfg=state["scholar"] or None,
-                               refresh=refresh_ref_cache)
-    system = SKILL.system_prompt
-    msgs: list[dict] = [{"role": "user",
-                         "content": _agent_context(paper, sections, notes,
-                                                   instructions, state)}]
-
-    def execute_tool(name: str, args: dict) -> dict:
-        return _execute_tool(name, args, paper=paper, sections=sections,
-                             notes=notes, state=state)
-
-    # 循环（轮数 / 调用次数上限、tool_calls 与 tool 消息必须成对）在统一运行时里；
-    # 导出是**阻塞模式**，只关心工具对 state 的副作用，事件不往外发。
-    for _event in run_tool_loop(
-            complete=blocking_completion(llm), system=system, messages=msgs,
-            skill=SKILL, execute_tool=execute_tool):
-        pass
-
-    # 模型在工具循环里可能把某条 not_found 复核成 verified：把更新后的证据再存一次
-    if verify_all:
-        save_reference_cache(store, sections, doc_id,
-                             state.get("references") or {},
-                             cfg=state["scholar"] or None)
-    return _synthesize_report(llm, paper=paper, sections=sections,
-                              notes=notes, state=state, instructions=instructions)
+    return run_coro_sync(run_note_out_agent_async(
+        llm, paper=paper, sections=sections, notes=notes,
+        instructions=instructions, verify_all=verify_all, scholar=scholar,
+        store=store, doc_id=doc_id, refresh_ref_cache=refresh_ref_cache))
 
 
 # =====================================================================
@@ -1162,17 +1124,9 @@ def _fallback_notes_analysis(notes: dict) -> dict:
     }
 
 
-def _synthesize_report(llm: LlmClient, *, paper: dict, sections: dict,
-                       notes: dict, state: dict, instructions: str) -> dict:
-    """让模型产出**AI 分析部分**（总结 / 论文要点 / 笔记整理 / 核验说明 / 结论）。
-
-    分节、统计、参考文献结构检查这些确定性内容不靠模型输出 —— 它们已经在机械报告里，
-    本函数的结果由 `merge_agent_report()` 叠加到机械报告上。
-    """
-    raw = llm.chat_json(
-        _REPORT_SYSTEM,
-        _report_payload(paper, sections, notes, state, instructions),
-        temperature=0.2)
+def _report_from_raw(raw, *, paper: dict, sections: dict, notes: dict,
+                     state: dict) -> dict:
+    """把模型输出的 JSON 清洗成 AI 分析部分（同步/异步共用）。"""
     data = raw if isinstance(raw, dict) else {}
     ref_review = _clean_ref_review(data.get("references_review"), state)
     notes_analysis = _notes_analysis(data.get("notes_analysis"))
@@ -1197,3 +1151,33 @@ def _synthesize_report(llm: LlmClient, *, paper: dict, sections: dict,
                 report["references_review"], report["code_repositories"])):
         raise LlmUnavailable("模型没有返回可用的 AI 分析，请重试")
     return report
+
+
+def _synthesize_report(llm: LlmClient, *, paper: dict, sections: dict,
+                       notes: dict, state: dict, instructions: str) -> dict:
+    """让模型产出**AI 分析部分**（同步版，保留给外部调用/测试）。"""
+    raw = llm.chat_json(
+        _REPORT_SYSTEM,
+        _report_payload(paper, sections, notes, state, instructions),
+        temperature=0.2)
+    if inspect.isawaitable(raw):
+        raw = run_coro_sync(raw)
+    return _report_from_raw(raw, paper=paper, sections=sections, notes=notes,
+                            state=state)
+
+
+async def _synthesize_report_async(llm: LlmClient, *, paper: dict, sections: dict,
+                                   notes: dict, state: dict,
+                                   instructions: str) -> dict:
+    """`_synthesize_report()` 的异步版：等异步 `chat_json`。"""
+    payload = _report_payload(paper, sections, notes, state, instructions)
+    call = llm.chat_json
+    if inspect.iscoroutinefunction(call):
+        raw = call(_REPORT_SYSTEM, payload, temperature=0.2)
+    else:
+        raw = await asyncio.to_thread(call, _REPORT_SYSTEM, payload,
+                                      temperature=0.2)
+    if inspect.isawaitable(raw):
+        raw = await raw
+    return _report_from_raw(raw, paper=paper, sections=sections, notes=notes,
+                            state=state)

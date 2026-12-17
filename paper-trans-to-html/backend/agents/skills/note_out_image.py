@@ -10,12 +10,14 @@ import re
 import httpx
 
 from ...envfile import env_value
-from ..agent import Skill, blocking_completion, run_tool_loop
+from ..agent import (Skill, async_completion, blocking_completion,
+                     run_coro_sync, run_tool_loop, run_tool_loop_async)
 from ..llm import LlmClient, LlmUnavailable
+from ..tools.note_out_image import (MAX_CODE_CHARS,
+                                     NOTE_OUT_IMAGE_TOOLS)
 
 log = logging.getLogger("uvicorn.error")
 
-_MAX_CODE_CHARS = 64_000
 _MAX_INSTRUCTIONS_CHARS = 2_000
 _DEFAULT_SANDBOX_URL = "http://127.0.0.1:8090/v1/run"
 
@@ -179,62 +181,13 @@ _SYSTEM = r"""你是「论文笔记图片绘制 Agent」：读导出数据 → �
 - 保存后确认 note.png 存在；工具返回错误时按提示改代码再调 run_python（重点检查：键名是否都从 h 取、是否把对象当字符串、公式写法是否交给了 niu）。
 """
 
-_TOOLS = ({
-    "type": "function",
-    "function": {
-        "name": "read_notes",
-        "description": (
-            "读取用户的笔记（已与原文**成对**）：每条含 label（如「P3 · 第 2 句」）、"
-            "page、sentence（该条笔记对应的原句）、note（笔记正文）、kind"
-            "（sentence / free）与 analysis（同一页的整理要点，可能为空）。"
-            "画第二栏「笔记与原文」前先调一次；不传 page 返回全部。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "page": {
-                    "type": "integer",
-                    "description": "只取这一页的句子笔记（可空；独立笔记不带页码）",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "最多返回几条，默认 40",
-                },
-            },
-            "required": [],
-            "additionalProperties": False,
-        },
-    },
-}, {
-    "type": "function",
-    "function": {
-        "name": "run_python",
-        "description": (
-            "在隔离的绘图沙盒中执行 Python 代码。工作目录包含完整导出数据 "
-            "note_export.json；必须保存 PNG 文件 note.png。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "string",
-                    "maxLength": _MAX_CODE_CHARS,
-                    "description": "完整 Python 绘图代码，读取 note_export.json 并保存 note.png",
-                },
-            },
-            "required": ["code"],
-            "additionalProperties": False,
-        },
-    },
-},)
-
 SKILL = Skill(
     name="note_out_image",
     title="Agent 笔记图片",
     description=("按导出内容与提示词生成 Python 绘图代码，在受限画图沙盒运行并导出 PNG；"
                  "工具：read_notes（取成对的原文 / 笔记 / 同页要点）+ run_python（沙盒执行）。"),
     system_prompt=_SYSTEM,
-    tools=_TOOLS,
+    tools=NOTE_OUT_IMAGE_TOOLS,
     # 绘图代码动辄几十 KB，最多试 4 次；温度低一点，少即兴发挥
     max_rounds=5,
     max_calls=4,
@@ -549,13 +502,12 @@ def _is_flat_png(data: bytes) -> bool:
         return False
 
 
-def run_note_out_image_agent(llm: LlmClient, *, export: dict,
-                             instructions: str = "", theme: str = "light",
-                             sandbox_url: str | None = None) -> bytes:
-    """生成并在绘图沙盒运行图片代码，返回首个有效 PNG。
+async def run_note_out_image_agent_async(llm: LlmClient, *, export: dict,
+                                         instructions: str = "", theme: str = "light",
+                                         sandbox_url: str | None = None) -> bytes:
+    """`run_note_out_image_agent()` 的异步版：LLM 走异步客户端（不占工作线程）。
 
-    `sandbox_url` 由调用方按账号传入（见 `settings.sandbox_url()`）；为空则沿用
-    环境变量 `DRAW_SANDBOX_URL` / 内置本地地址，默认行为不变。
+    绘图沙盒请求仍在同步工具执行器里 —— `run_tool_loop_async` 会自动把它放进线程池。
     """
     # 第二栏要用的成对数据先算好，既写进沙盒文件（代码可直接读），也能被 read_notes 工具取用
     hints = _image_hints(export, theme)
@@ -584,7 +536,7 @@ def run_note_out_image_agent(llm: LlmClient, *, export: dict,
         code = args.get("code")
         if not isinstance(code, str) or not code.strip():
             return fail("绘图代码不能为空")
-        if len(code) > _MAX_CODE_CHARS:
+        if len(code) > MAX_CODE_CHARS:
             return fail("绘图代码超过长度限制")
         if _TEXT_EFFECT_RE.search(code):
             # 白字 + 白描边 = 字形粘连成一片白块（“白边”看不清）。直接打回，别跑。
@@ -628,8 +580,8 @@ def run_note_out_image_agent(llm: LlmClient, *, export: dict,
                    "image_hints.page_points），不要自己从 notes 里重新配对。\n"
                    + _image_context(export, instructions, theme, hints),
     }]
-    for _ in run_tool_loop(
-            complete=blocking_completion(llm), system=SKILL.system_prompt,
+    async for _ in run_tool_loop_async(
+            complete=async_completion(llm), system=SKILL.system_prompt,
             messages=messages, skill=SKILL, execute_tool=execute_tool):
         pass
     if png is None:
@@ -638,4 +590,19 @@ def run_note_out_image_agent(llm: LlmClient, *, export: dict,
     return png
 
 
-__all__ = ["SKILL", "run_note_out_image_agent"]
+def run_note_out_image_agent(llm: LlmClient, *, export: dict,
+                             instructions: str = "", theme: str = "light",
+                             sandbox_url: str | None = None) -> bytes:
+    """生成并在绘图沙盒运行图片代码，返回首个有效 PNG。
+
+    同步包装：内部转调 `run_note_out_image_agent_async()`（LLM 请求同样走异步客户端）。
+    `sandbox_url` 由调用方按账号传入（见 `settings.sandbox_url()`）；为空则沿用
+    环境变量 `DRAW_SANDBOX_URL` / 内置本地地址，默认行为不变。
+    """
+    return run_coro_sync(run_note_out_image_agent_async(
+        llm, export=export, instructions=instructions, theme=theme,
+        sandbox_url=sandbox_url))
+
+
+__all__ = ["SKILL", "run_note_out_image_agent",
+           "run_note_out_image_agent_async"]

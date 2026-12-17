@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException, Request
-from starlette.concurrency import run_in_threadpool
 
 from ...agents.llm import LlmUnavailable
 from .. import runtime
@@ -90,8 +89,7 @@ async def api_translate(request: Request, payload: dict = Body(...)):
     failed: list[str] = []
     if todo:
         try:
-            translated = await run_in_threadpool(
-                tr.translate, [t["text"] for t in todo])
+            translated = await tr.translate_async([t["text"] for t in todo])
         except LlmUnavailable as exc:
             raise HTTPException(503, str(exc))
         updates = {}

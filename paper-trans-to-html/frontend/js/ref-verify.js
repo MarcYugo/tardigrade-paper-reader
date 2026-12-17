@@ -1,6 +1,6 @@
 /* 文献核验弹窗（阅读页顶栏「📚 文献核验」）
    ────────────────────────────────────────────────────────────────
-   后端：`POST /api/doc/{id}/refs/verify`（backend/ref_verify.py）
+   后端：`POST /api/doc/{id}/refs/verify`（backend/notes_out/ref_verify.py）
      · 用统一的检索层（OpenAlex → Crossref → arXiv → 网页搜索 Bing/Serper/Brave/Tavily）
        把**整张参考文献列表**逐条查一遍，得到文献链接 + 信任程度；
      · 结果跟论文数据一样存进存储后端，刷新/换浏览器/隔天再看都还在；
@@ -11,7 +11,7 @@
      ✓ 核验通过（passed）  ✕ 核验不通过（failed）  ? 待核验（pending）
 
    **核验跑在后端后台线程里**（`POST /refs/verify` 立即返回，见
-   `backend/ref_verify.py: start_verify`）：所以弹窗可以随时关掉，核验不会中断；
+   `backend/notes_out/ref_verify.py: start_verify`）：所以弹窗可以随时关掉，核验不会中断；
    关掉后再打开、甚至刷新页面，只要 `GET /refs/verify/status` 还是 `running`，
    就自动接上轮询继续显示进度条。
 
@@ -69,15 +69,16 @@ window.R2RefVerify = function (deps) {
           <button class="modal-x" data-close title="关闭">×</button></div>
         <div class="modal-body">
           <p class="hint" style="margin:0 0 10px">
-            Agent 会逐条检索 OpenAlex / Crossref / arXiv / 网页搜索（Bing 等），
-            给出<b>文献链接</b>与<b>信任程度</b>；结果按论文保存，下次打开直接复用。
-            状态只用图标表示：
-            <span class="rp-vs v-ok">✓</span> 核验通过 ·
-            <span class="rp-vs v-bad">✕</span> 核验不通过 ·
+            Agent 逐条检索，给出<b>文献链接</b>与<b>信任程度</b>（按论文保存）：
+            <span class="rp-vs v-ok">✓</span> 通过 ·
+            <span class="rp-vs v-bad">✕</span> 不通过 ·
             <span class="rp-vs v-wait">?</span> 待核验
           </p>
           <p class="hint" style="margin:0 0 12px">
-            想提高命中率可在「📤 导出 → 🔗 学术库 Key」填自备 Key（跟账号走，不填也能用）。
+            可在「📤 导出 → 🔗 学术库 Key」填自备 Key 提高命中率（不填也能用）。
+          </p>
+          <p class="hint" style="margin:0 0 12px">
+            已连通 LLM 时由 Agent 提取标题 / 作者 / 年份检索，否则回退机械核验。
           </p>
           <div class="rv-prog" id="rvProg" hidden>
             <div class="rv-prog-bar"><i id="rvProgFill"></i></div>
@@ -107,7 +108,7 @@ window.R2RefVerify = function (deps) {
     progTxt = m.querySelector("#rvProgTxt");
     runBtn.onclick = onRunClick;
     const forceBtn = m.querySelector("#rvForceBtn");
-    if (forceBtn) forceBtn.onclick = () => run(true);
+    if (forceBtn) forceBtn.onclick = () => run({ refresh: true });
     m.querySelectorAll("[data-close]").forEach(b => { b.onclick = close; });
     document.addEventListener("keydown", onKey);
   }
@@ -200,16 +201,18 @@ window.R2RefVerify = function (deps) {
     progEl.hidden = false;
     if (progFill) progFill.style.width = pct + "%";
     if (progTxt) {
+      const modeTxt = run.mode === "agent" ? "Agent 模式 · "
+        : run.mode === "mechanical" ? "机械模式 · " : "";
       if (stopping) {
         // 已经点了「停止核验」：进度已不再前进，等后端把在飞的那几条跑完
         progTxt.textContent = "正在停止核验…（已查完的条目会保存，剩下的留作「待核验」）";
       } else if (!total) {
         // 后端刚开跑、还没报第一批进度：别显示成“0 条从头开始”，
         // 让人以为又把已核验的全查了一遍
-        progTxt.textContent = "核验中…（已核验的直接复用，只查剩下的）"
+        progTxt.textContent = modeTxt + "核验中…（已核验的直接复用，只查剩下的）"
           + "　关掉弹窗也没关系，后台会继续跑";
       } else {
-        progTxt.textContent = "核验中… " + done + " / " + total + " 条（✓ "
+        progTxt.textContent = modeTxt + "核验中… " + done + " / " + total + " 条（✓ "
           + (c.passed || 0) + " · ✕ " + (c.failed || 0) + " · ? " + (c.pending || 0) + "）"
           + (run.reused ? "，复用 " + run.reused + " 条" : "")
           + "　关掉弹窗也没关系，后台会继续跑";
@@ -239,32 +242,39 @@ window.R2RefVerify = function (deps) {
     return Math.max(0, (c.total || 0) - (c.passed || 0) - (c.failed || 0));
   }
 
-  /* 主按钮文案跟着待核验数量走：
+  /* 主按钮文案跟着核验状态走：
      · 还有待核验的 → “核验未核验的（N 条）”，只补查这些；
-     · 全部已有结论 → “重新核验（全部重查）”，点击就是整篇重查。
+     · 全部有结论但有核验不通过的 → “核验未通过的文献（N 条）”，只重查这些；
+     · 全部通过 → “重新核验（全部重查）”，点击就是整篇重查。
        以前这时按钮是个空动作（只弹一句看不见的 toast），看起来就像按钮坏了。 */
   function updateRunLabel() {
     if (!runBtn) return;
     const c = counts();
     const pending = pendingCount();
+    const failed = c.failed || 0;
     if (!c.total) {
       runBtn.textContent = "开始核验";
       runBtn.title = "这篇论文还没有识别到参考文献";
     } else if (pending > 0) {
       runBtn.textContent = "核验未核验的（" + pending + " 条）";
       runBtn.title = "只核验还没有结论的条目（已通过 / 不通过的直接复用，不联网）";
+    } else if (failed > 0) {
+      runBtn.textContent = "核验未通过的文献（" + failed + " 条）";
+      runBtn.title = "只重查核验不通过的文献（已通过的结论保留，重新联网核验）";
     } else {
       runBtn.textContent = "重新核验（全部重查）";
-      runBtn.title = "已全部核验过：点击会整篇重新联网核验，覆盖已有结论";
+      runBtn.title = "已全部核验通过：点击会整篇重新联网核验，覆盖已有结论";
     }
   }
 
-  /* 主按钮：没有在跑 → 开始 / 补查 / 重查；正在跑 → 停止核验 */
+  /* 主按钮：没有在跑 → 开始 / 补查未核验 / 重查未通过 / 全部重查；正在跑 → 停止核验 */
   function onRunClick() {
     if (busy) { stopRun(); return; }
     const c = counts();
     if (!c.total) { toast("这篇论文没有识别到参考文献，暂时无法核验"); return; }
-    run(pendingCount() > 0 ? false : true);
+    if (pendingCount() > 0) { run({ only_pending: true }); return; }
+    if ((c.failed || 0) > 0) { run({ only_failed: true }); return; }
+    run({ refresh: true });
   }
 
   /* 停止核验：后端是协作式的（下一轮调度就不再下发新任务，≤1s 生效），
@@ -393,23 +403,21 @@ window.R2RefVerify = function (deps) {
   }
 
   /* ================= 跑核验 =================
-     refresh=false（「核验未核验的」）：**只核验未核验的** —— 已通过 / 不通过的一律由后端复用；
+     only_pending=true（「核验未核验的」）：**只核验没有结论的** —— 已通过 / 不通过的一律由后端复用；
+     only_failed=true（「核验未通过的文献」）：只复用已通过的结论，failed / pending 重新联网核验；
      refresh=true（「重新核验（全部重查）」/「强制重新联网核验」）：整篇全部重查。 */
-  async function run(refresh) {
+  async function run(opts) {
     if (busy) return;
+    opts = (typeof opts === "boolean") ? { refresh: opts } : (opts || {});
+    const body = opts.refresh ? { refresh: true }
+      : opts.only_failed ? { only_failed: true }
+      : { only_pending: true };
     setErr("");
-    if (!refresh && counts().total > 0 && pendingCount() <= 0) {
-      // 兜底：主按钮在“全部已有结论”时会直接走 refresh=true，正常不会到这里。
-      // 真到了这里也要让人看得见（toast 的 z-index 已高于弹窗）。
-      toast("没有待核验的文献：已核验的结果会直接复用。要整篇重查请用「重新核验（全部重查）」");
-      return;
-    }
     stopping = false;                  // 新一轮核验：清掉上一轮的「停止中」状态
     setBusy(true);
     try {
       const st = await api("/api/doc/" + docId + "/refs/verify",
-                           { method: "POST",
-                             json: refresh ? { refresh: true } : { only_pending: true } });
+                           { method: "POST", json: body });
       applyRun(st);
       if (st && st.running) startPoll();
       else await finish(st);           // 全部命中缓存：后端瞬间就返回了

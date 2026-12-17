@@ -12,11 +12,11 @@ from starlette.concurrency import run_in_threadpool
 from ... import auth as auth_mod, records
 from ...agents.llm import LlmUnavailable
 from ...notes_out import (export_filename as note_out_filename,
-                          export_paper as build_note_out_export,
+                          export_paper_async as export_paper,
                           to_json as note_out_json)
 from .. import runtime
 from ..deps import require_user, transfer_owner
-from ..factories import llm_for
+from ..factories import llm_for_async
 from ..views import doc_view, transfer_view
 from .settings import scholar_agent_config
 
@@ -113,14 +113,14 @@ async def api_transfer_paper(request: Request, doc_id: str, mode: str = "mechani
     anno = runtime.store.get_annotations(doc_id)
     llm = None
     if mode == "agent":
-        llm = llm_for(owner)
+        llm = llm_for_async(owner)
         try:
             llm.validate_chat([{"role": "user", "content": "导出笔记"}])
         except LlmUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
     try:
-        export = await run_in_threadpool(
-            build_note_out_export, doc=doc, rec=rec, anno=anno, mode=mode,
+        export = await export_paper(
+            doc=doc, rec=rec, anno=anno, mode=mode,
             llm=llm, username=owner, instructions="",
             scholar=scholar_agent_config(runtime.settings.scholar_merged(owner)),
             # 传 runtime.store/doc_id 才能复用参考文献核验缓存（Agent 模式第二次起快很多）

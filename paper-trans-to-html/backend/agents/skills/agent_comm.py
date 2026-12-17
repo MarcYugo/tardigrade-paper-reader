@@ -116,6 +116,7 @@ import base64
 import difflib
 import gzip
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -130,8 +131,10 @@ from typing import Any, Callable
 from ... import records
 from ...envfile import env_value
 from ...notes_out import build_sections, export_paper as build_note_out_export
-from ..agent import Skill, blocking_completion, run_tool_loop
+from ..agent import (Skill, async_completion, blocking_completion,
+                     run_coro_sync, run_tool_loop, run_tool_loop_async)
 from ..llm import LlmUnavailable
+from ..tools.agent_comm import AGENT_COMM_TOOLS as COMM_TOOLS
 
 log = logging.getLogger(__name__)
 
@@ -139,11 +142,11 @@ log = logging.getLogger(__name__)
 # 这里 re-export 同名符号，外部 `from ... import CommConfig` 不受影响。
 from .agent_comm_protocol import (ACTIONS, ACTION_BY_INTENT,  # noqa: E402
                                   DEFAULT_INLINE_KB, DEFAULT_SERVICE_URLS,
-                                  REPLY_KINDS, CommActionError, CommConfig,
-                                  CommUnavailable, _bool_env, connect, mask_url,
-                                  reply_sig, request_key, result_key,
-                                  service_status, stamp_mac,
-                                  verify_gateway_stamp)
+                                  REPLY_KINDS, STAMP_META_ID, CommActionError,
+                                  CommConfig, CommUnavailable, _bool_env,
+                                  _meta_collection, connect, mask_url, reply_sig,
+                                  request_key, result_key, service_status,
+                                  stamp_mac, verify_gateway_stamp)
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -1113,9 +1116,12 @@ class CommWorker:
             prompt = (f"问题：{question or '请概括这篇论文的核心内容与我的笔记要点'}\n\n"
                       f"资料：\n{context}")
             try:
-                answer = str(llm.chat(ANSWER_SYSTEM,
-                                      [{"role": "user", "content": prompt}],
-                                      temperature=0.2) or "").strip()
+                result = llm.chat(ANSWER_SYSTEM,
+                                  [{"role": "user", "content": prompt}],
+                                  temperature=0.2)
+                if inspect.isawaitable(result):      # 异步 LLM 客户端
+                    result = run_coro_sync(result)
+                answer = str(result or "").strip()
                 mode = "llm"
             except LlmUnavailable as exc:
                 log.info("LLM 不可用，改用机械回答：%s", exc)
@@ -1290,34 +1296,6 @@ def start_auto(*, store, auth=None, settings=None,
 # --------------------------------------------------------------------------- #
 # 技能声明（给统一 Agent 运行时用：LLM 可主动体检 / 取消息 / 回包）
 # --------------------------------------------------------------------------- #
-def _tool(name: str, description: str, parameters: dict | None = None) -> dict:
-    """一条 OpenAI 风格的 function 声明。"""
-    return {"type": "function",
-            "function": {"name": name, "description": description,
-                         "parameters": parameters or {"type": "object",
-                                                      "properties": {}}}}
-
-
-COMM_TOOLS = [
-    _tool("comm_status", "检查 agent_comm_service 是否在线、Redis 队列长度与积压，"
-                         "以及当前消费组状态。"),
-    _tool("comm_poll", "从 outside-in-stream 取一批待处理消息，按内容执行动作"
-                       "（导出笔记 / 笔记列表 / 回答）并写回 inside-out-stream。",
-          {"type": "object", "properties": {
-              "limit": {"type": "integer", "minimum": 1, "maximum": 32,
-                        "description": "本次最多取几条，默认 4"},
-              "block_ms": {"type": "integer", "minimum": 0, "maximum": 30000,
-                           "description": "阻塞时长（毫秒），0 表示不等待"}}}),
-    _tool("comm_reply", "向某个 request_id 的回传流发送一条消息；"
-                        "kind 只能是 ack / progress / final / error / cancelled。",
-          {"type": "object",
-           "properties": {"request_id": {"type": "string"},
-                          "kind": {"type": "string", "enum": list(REPLY_KINDS)},
-                          "data": {"type": "object",
-                                   "description": "要回传的 JSON 内容"}},
-           "required": ["request_id", "kind", "data"]}),
-]
-
 SKILL = Skill(
     name="agent_comm",
     title="通信桥（agent_comm_service）",
@@ -1361,10 +1339,26 @@ def _completion_with_text(llm) -> Callable[..., Any]:
     return complete
 
 
-def run_comm_agent(*, worker: CommWorker, llm=None, prompt: str = "",
-                   max_rounds: int | None = None,
-                   max_calls: int | None = None) -> dict:
-    """让 LLM 用本技能跑一轮：体检 / 取消息 / 回包，返回 `{text, events}`。"""
+def _completion_with_text_async(llm):
+    """`_completion_with_text` 的异步版（`async_completion` + 正文 delta）。"""
+    base = async_completion(llm)
+
+    async def complete(system: str, messages: list[dict], tools: list[dict],
+                       temperature: float):
+        async for event in base(system, messages, tools, temperature):
+            if event.get("type") == "completion":
+                message = event.get("message") or {}
+                text = message.get("content")
+                if isinstance(text, str) and text.strip():
+                    yield {"type": "delta", "text": text}
+            yield event
+
+    return complete
+
+
+async def _run_comm_agent_async(*, worker: CommWorker, llm=None, prompt: str = "",
+                                max_rounds: int | None = None,
+                                max_calls: int | None = None) -> dict:
     if llm is None:
         raise LlmUnavailable("通信桥技能需要一个可用的 LLM（用于编排工具调用）")
 
@@ -1381,8 +1375,8 @@ def run_comm_agent(*, worker: CommWorker, llm=None, prompt: str = "",
         return {"ok": False, "message": "不支持的工具"}
 
     events: list[dict] = []
-    for event in run_tool_loop(
-        complete=_completion_with_text(llm),
+    async for event in run_tool_loop_async(
+        complete=_completion_with_text_async(llm),
         system=SKILL.system_prompt,
         messages=[{"role": "user",
                    "content": prompt or "检查通信服务并处理待办消息"}],
@@ -1397,6 +1391,18 @@ def run_comm_agent(*, worker: CommWorker, llm=None, prompt: str = "",
     return {"ok": True, "text": text, "events": events}
 
 
+def run_comm_agent(*, worker: CommWorker, llm=None, prompt: str = "",
+                   max_rounds: int | None = None,
+                   max_calls: int | None = None) -> dict:
+    """让 LLM 用本技能跑一轮：体检 / 取消息 / 回包，返回 `{text, events}`。
+
+    同步包装（内部转调异步版）；同步/异步 LLM 客户端都兼容。
+    """
+    return run_coro_sync(_run_comm_agent_async(
+        worker=worker, llm=llm, prompt=prompt,
+        max_rounds=max_rounds, max_calls=max_calls))
+
+
 # --------------------------------------------------------------------------- #
 # 命令行
 # --------------------------------------------------------------------------- #
@@ -1408,12 +1414,12 @@ def _build_worker(cfg: CommConfig) -> CommWorker:
     """装配存储 / 账号 / LLM（延迟 import，避免服务进程加载本模块时就连库）。"""
     root = Path(__file__).resolve().parents[3]
     from ...storage import build as build_storage
-    from ..llm import LlmClient
+    from ..llm import AsyncLlmClient
 
     store, auth, settings, backend, _info = build_storage(root / "data")
 
     def llm_for(username: str):
-        return LlmClient(config_file=settings.translator_config(username))
+        return AsyncLlmClient(config_file=settings.translator_config(username))
 
     log.info("通信桥存储后端：%s", backend)
     return CommWorker(store=store, auth=auth, settings=settings, cfg=cfg,

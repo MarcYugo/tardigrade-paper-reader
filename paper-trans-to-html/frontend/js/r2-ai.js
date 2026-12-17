@@ -48,6 +48,8 @@ window.R2Ai = function (env) {
     const savedCollapseState = localStorage.getItem(aiCollapsedKey);
     if (savedCollapseState !== null) aiCollapsed = savedCollapseState === "1";
   } catch (e) { /* storage unavailable */ }
+  let aiContexts = [];      // 「加入会话」的选中内容小块（输入框上方 chips）
+  let aiCtxSeq = 0;
   let aiEdit = "";          // 正在就地编辑哪一块（aiKeyOf(...) 的字符串；空串 = 没在编辑）
   let aiSaving = false;     // 正在把手改的整理存回服务端
   let aiMathTried = false;  // 已为文字里的数学懒加载过一次 KaTeX（失败也别反复试）
@@ -59,6 +61,8 @@ window.R2Ai = function (env) {
     const section = $("aiEnd");
     const pagesBox = $("pages");
     if (!section || !pagesBox) return;
+    /* index.html 里初始带 visibility:hidden（避免首屏未定位先闪一下）；算好位置后显示 */
+    if (section.style.visibility) section.style.visibility = "";
     /* ---- 坐标口径（这里踩过两次，务必先看）----
        本函数写的 left / right / maxWidth / width / padding-bottom 都是 **CSS 长度**，
        所以量到的一切必须先换成 CSS 长度再算、再写。
@@ -660,12 +664,33 @@ window.R2Ai = function (env) {
 
   function aiNotes() {
     const linked = (env.anno.notes || []).map(n => {
-      const p = keyParts(n.block_id);
-      const item = findItem(p.id);
-      const sents = (item && item.sents) || [];
-      const sent = (p.si >= 0 && sents[p.si]) ? sents[p.si].text : "";
-      return { id: n.id, sent: sent, note: (n.text || "").trim(),
-        page: item ? pageOfItem(item) : 0 };
+      const key = String(n.block_id || "");
+      let sent = "", page = 0;
+      if (key.indexOf("@img:") === 0) {
+        const pi = parseInt(key.split(":")[1], 10);
+        page = isNaN(pi) ? 0 : pi + 1;
+        sent = "图片（" + key.split(":").slice(2).join(":") + "）";
+      } else if (key.indexOf("@fb:") === 0) {
+        const pi = parseInt(key.split(":")[1], 10);
+        page = isNaN(pi) ? 0 : pi + 1;
+        sent = "公式（页面公式框）";
+      } else {
+        const p = keyParts(key);
+        const item = findItem(p.id);
+        if (item) page = pageOfItem(item);
+        const sents = (item && item.sents) || [];
+        if (p.si >= 0 && sents[p.si]) sent = sents[p.si].text;
+        else if (p.sub && /^m\d+$/.test(p.sub)) {
+          const f = item && item.inlineMath && item.inlineMath[parseInt(p.sub.slice(1), 10)];
+          sent = f && f.latex ? "公式：$" + f.latex + "$" : "公式";
+        } else if (item && item.el && item.el.querySelector &&
+                   item.el.querySelector(".ultable, .sytable, .lctable")) {
+          sent = "表格：" + String(item.text || "").trim().split("\n")[0].slice(0, 120);
+        } else if (item && item.latex) {
+          sent = "公式：$" + item.latex + "$";
+        }
+      }
+      return { id: n.id, sent: sent, note: (n.text || "").trim(), page: page || 0 };
     }).filter(x => x.note);
     const free = (env.anno.free_notes || []).map(n => ({
       id: n.id, title: n.title || "", note: (n.text || "").trim(), page: 0,
@@ -1224,27 +1249,102 @@ window.R2Ai = function (env) {
     }
   }
 
+  /* ---------- 「加入会话」：选中的句子 / 公式做成输入框上方的小块元素 ---------- */
+  function aiCtxPreview(text) {
+    const s = String(text || "").replace(/\s+/g, " ").trim();
+    return s.length > 28 ? s.slice(0, 28) + "…" : s;
+  }
+  function renderAiContexts() {
+    const box = $("aiCtx");
+    if (!box) return;
+    box.textContent = "";
+    box.hidden = !aiContexts.length;
+    for (const c of aiContexts) {
+      const chip = el("span", "ai-ctx-chip");
+      chip.title = c.text;
+      chip.dataset.kind = c.kind || "text";
+      const ic = el("span", "ai-ctx-ic",
+        c.kind === "formula" ? "∑" : c.kind === "image" ? "🖼"
+          : c.kind === "table" ? "📊" : "\u275d");
+      ic.setAttribute("aria-hidden", "true");
+      const lb = el("span", "ai-ctx-label", c.label || aiCtxPreview(c.text));
+      const x = el("button", "ai-ctx-x", "×");
+      x.type = "button";
+      x.title = "从会话输入框中移除";
+      x.setAttribute("aria-label", "移除 " + (c.label || "选中内容"));
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        aiContexts = aiContexts.filter(v => v.id !== c.id);
+        renderAiContexts();
+        const ta = $("aiText");
+        if (ta && !ta.disabled) ta.focus();
+      });
+      chip.append(ic, lb, x);
+      box.appendChild(chip);
+    }
+  }
+  function addAiContext(items) {
+    const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
+    if (!list.length) return false;
+    if (!needWrite("只读共享：不能发送消息")) return false;
+    let added = 0;
+    for (const it of list) {
+      const text = String(it.text || "").trim();
+      if (!text || aiContexts.some(c => c.text === text)) continue;
+      aiContexts.push({
+        id: "ctx" + (++aiCtxSeq),
+        kind: it.kind === "formula" ? "formula" : it.kind === "image" ? "image"
+          : it.kind === "table" ? "table" : "text",
+        label: it.label || aiCtxPreview(text),
+        text,
+      });
+      added++;
+    }
+    if (!added) { toast("所选内容已在会话输入框中"); return false; }
+    renderAiContexts();
+    // 不主动展开 AI 面板；若面板本来就开着，顺手聚焦输入框方便继续输入
+    if (!aiCollapsed) {
+      const ta = $("aiText");
+      if (ta && !ta.disabled) setTimeout(() => ta.focus(), 0);
+    }
+    toast(added > 1 ? "已加入 " + added + " 处内容到会话输入框" : "已加入会话输入框");
+    return true;
+  }
+
   async function sendAi(navigationAnswer = null) {
     const ta = $("aiText");
     const pendingNavigation = aiPendingNavigation;
-    const text = navigationAnswer === "yes" ? "是的，请定位到刚才提到的位置。"
-      : navigationAnswer === "no" ? "暂时不用定位，谢谢。"
-        : (ta.value || "").trim();
+    // click 监听器会把 Event 传进来，先规整成真正的导航回答（"yes" / "no" / null）
+    const navAnswer = (navigationAnswer === "yes" || navigationAnswer === "no") ? navigationAnswer : null;
+    const ctxs = navAnswer ? [] : aiContexts.slice();
+    const typed = (ta.value || "").trim();
+    const text = navAnswer === "yes" ? "是的，请定位到刚才提到的位置。"
+      : navAnswer === "no" ? "暂时不用定位，谢谢。"
+        : (typed || (ctxs.length ? "请结合以下选中的内容回答。" : ""));
     if (!needWrite("只读共享：不能发消息")) return;
     if (!text || aiBusy()) return;
+    // 选中的小块内容拼在提问前面一起发送（超长截断，给提问留余量）
+    let outText = text;
+    if (ctxs.length) {
+      let ctxText = ctxs.map(c => c.text).join("\n");
+      const maxCtx = Math.max(200, 3000 - text.length);
+      if (ctxText.length > maxCtx) ctxText = ctxText.slice(0, maxCtx) + "…";
+      outText = "【选中内容】\n" + ctxText + "\n\n【问题】\n" + text;
+    }
     aiPendingNavigation = null;
     aiBusyWhat = "chat";
     aiToolStatus = "";
     ta.value = "";
-    aiChat.push({ role: "user", content: text });
+    if (ctxs.length) { aiContexts = []; renderAiContexts(); }
+    aiChat.push({ role: "user", content: outText });
     aiDraft = null;               // 还没收到第一个字：先显示“⏳ 正在想…”
     renderAiChat();               // 只重画聊天框：右边的整理内容保持原样
     syncAiButtons();
     try {
-      const request = { message: text, notes: aiNotes() };
+      const request = { message: outText, notes: aiNotes() };
       if (pendingNavigation) {
         request.pending_navigation = pendingNavigation;
-        if (navigationAnswer) request.navigation_answer = navigationAnswer;
+        if (navAnswer) request.navigation_answer = navAnswer;
       }
       const resp = await fetch("/api/doc/" + docId + "/ai/chat", {
         method: "POST",
@@ -1275,7 +1375,8 @@ window.R2Ai = function (env) {
           failure = ev.message || "对话失败";
         } else if (ev.type === "tool") {
           const label = ev.name === "add_note_to_summary" ? "正在写入整理卡片…"
-            : "正在定位内容…";
+            : (ev.name === "read_section" || ev.name === "read_page")
+              ? "正在读取论文内容…" : "正在定位内容…";
           aiToolStatus = ev.status === "running" ? label : (ev.message || "工具已执行");
           renderAiChat();
         } else if (ev.type === "action") {
@@ -1313,7 +1414,8 @@ window.R2Ai = function (env) {
         aiChat.push({ role: "assistant", content: aiDraft });
       } else {
         aiChat.pop();                     // 一个字都没收到：把提问收回去，文字还给输入框
-        ta.value = text;
+        ta.value = typed;
+        if (ctxs.length) { aiContexts = ctxs; renderAiContexts(); }
       }
       aiDraft = null;
       showNotice("AI 对话失败：" + e.message, true);
@@ -1391,5 +1493,6 @@ window.R2Ai = function (env) {
   });
 
   /* ============ 对外接口 ============ */
-  return { maybeAutoSummarize, syncAiButtons, jumpToAi, renderTocAi, loadAi, markAiStale };
+  return { maybeAutoSummarize, syncAiButtons, jumpToAi, renderTocAi, loadAi, markAiStale,
+           addAiContext };
 };

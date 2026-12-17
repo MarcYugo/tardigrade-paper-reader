@@ -10,15 +10,17 @@
 
 | 函数 | 作用 |
 | --- | --- |
-| `article_text()` | 把整篇正文（含每页公式 LaTeX）压成对话上下文 |
+| `page_text()` | 拼一页正文与该页公式 LaTeX（对话与章节读取共用） |
+| `article_text()` | 把整篇正文（含每页公式 LaTeX）压成对话上下文（兼容旧调用） |
 | `build_summary()` | 把笔记整理成 JSON 摘要（总览 / 主题 / 关联 / 疑问 / 下一步） |
 | `reply_chat()` | 带着正文、笔记与摘要聊一轮，返回助手正文（整段） |
 | `reply_chat_stream()` | 同上，但**逐段 yield**，给前端做流式显示 |
 
-对话的上下文（`chat_payload()`）**从一开始就带整篇正文**：`article_text()` 会把
-每页正文与**该页公式的 LaTeX**（整页 OCR 路线的 `kind="formula"` 块；旧 doc.json 里
-还有 `pages[].formula_boxes`）一起拼进去 —— 不然模型只看得见笔记，答不了
-「这篇论文讲了什么 / 这个公式是什么」。
+对话的上下文（`chat_payload()`）支持两种形态：普通对话可传 `article`（整篇正文）；
+阅读 Agent 走目录模式，只传 `outline` 与 `loaded_sections`，正文由 `paper_sections`
+按 Agent 选择读取。`page_text()` 把每页正文与**该页公式的 LaTeX**（整页 OCR 路线的
+`kind="formula"` 块；旧 doc.json 里还有 `pages[].formula_boxes`）拼在一起 ——
+不然模型只看得见笔记，答不了「这篇论文讲了什么 / 这个公式是什么」。
 
 
 `build_summary()` 除了笔记，还能带上**上一版整理**（`previous`，可能被用户手改过）与
@@ -37,9 +39,9 @@
 笔记上下文 `[{sent, note, page}]` 由前端提供 —— 只有前端知道「这条笔记挂在哪句话上」
 （句子切分在 `reader2.js` 里做），后端负责收敛长度并拼成提示词。
 
-**带工具的对话 Agent 不在这里**：工具声明、工具循环与两个工具的实现（写整理卡片、
-定位页面 / 文本块）已在 `agents/skills/ai_read.py`（技能「辅助阅读」），循环本身在
-`agents/agent.py`；本模块只保留共用的上下文拼装
+**带工具的对话 Agent 不在这里**：工具声明、工具循环与实现（按需读章节 / 写整理
+卡片、定位页面 / 文本块）已在 `agents/skills/ai_read.py`（技能「辅助阅读」）与
+`paper_sections.py`，循环本身在 `agents/agent.py`；本模块只保留共用的上下文拼装
 （`chat_payload()`）与笔记整理。
 """
 from __future__ import annotations
@@ -96,14 +98,15 @@ _SUMMARY_SYSTEM = (
 
 _CHAT_SYSTEM = (
     "你是学术阅读助手，正在和用户讨论他正在读的一篇论文。下面会给出这篇论文的标题、"
-    "**完整正文**（若可读取；解析时公式在正文里被擦成了等长空格，因此每页末尾附有"
-    "该页公式的 LaTeX 列表，正文里的空位要对照它来理解）、他做的笔记、以及此前生成的"
-    "笔记整理。\n"
+    "目录（或已提供的正文；解析时公式在正文里被擦成了等长空格，因此每页末尾附有该页"
+    "公式的 LaTeX 列表，正文里的空位要对照它来理解）、此前已读章节、他做的笔记、"
+    "以及此前生成的笔记整理。\n"
     "原则：\n"
     "1. 以**帮他想清楚**为目标：先给结构和思路，再给结论；需要时反问一句帮助他往下想，"
     "但一次最多问一个问题。\n"
-    "2. 依据下面提供的论文正文与笔记回答；正文/笔记里没有的就说「论文里没有提到」，"
-    "并指出还需要看哪一部分，**不要编造论文内容**。\n"
+    "2. 依据下面提供的论文目录、已读章节正文与笔记回答（目录模式下可用章节读取工具"
+    "获取正文）；里面没有的就说「论文里没有提到」，并指出还需要看哪一部分，"
+    "**不要编造论文内容**。\n"
     "3. 用中文回答，简洁（一般 150~400 字）；必要时用小标题或短列表，不要空话、不要复述问题。\n"
     "4. 引用论文 / 笔记时带上页码（如 P4）。\n"
     "5. 数学公式一律用 `$…$`（行内）/ `$$…$$`（独立成行）包起来，**不要**用反引号或"
@@ -260,17 +263,35 @@ def summary_text(summary: dict | None) -> str:
     return "\n".join(lines)
 
 
+def _plain_text(content) -> str:
+    """消息 `content` 的纯文本（可能是字符串，也可能是多模态分片数组；图片忽略）。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for p in content:
+            if isinstance(p, str):
+                parts.append(p)
+            elif isinstance(p, dict):
+                text = p.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return " ".join(parts)
+    return ""
+
+
 def history_text(chat) -> str:
     """把已发生的对话压成给模型看的文本（「重新整理」时当素材用）。
 
     只保留 `role` + `content`，并按轮数与总长度收敛 —— 整理任务不需要逐字精确。
+    多模态消息（分片数组 / `images`）只取文本部分。
     """
     rows: list[str] = []
     used = 0
     for m in (chat or [])[-MAX_CHAT_TURNS:]:
         if not isinstance(m, dict):
             continue
-        content = " ".join(str(m.get("content") or "").split())
+        content = " ".join(_plain_text(m.get("content")).split())
         if not content:
             continue
         line = ("我：" if m.get("role") == "user" else "AI：") + content[:MAX_NOTE_CHARS]
@@ -351,11 +372,38 @@ def _ordered_formulas(rows: list[dict]) -> list[dict]:
     return out
 
 
+def page_text(page: dict, page_no: int) -> str:
+    """一页正文 + 该页公式 LaTeX（页码从 1 开始）；空页返回空串。
+
+    解析时公式字形被擦成等长空格（见 `pdf_parser` 包文档），正文里那些空位看不出
+    公式内容；把该页公式按阅读顺序列在页尾，模型就能把两者对上。
+    """
+    if not isinstance(page, dict):
+        return ""
+    lines: list[str] = []
+    for blk in page.get("texts") or []:
+        if not isinstance(blk, dict):
+            continue
+        if blk.get("kind") == "formula" and str(blk.get("latex") or "").strip():
+            continue                   # 旧数据的公式块：内容并入页尾公式列表
+        t = str(blk.get("text") or "").strip()
+        if t:
+            lines.append(t)
+    formulas = _ordered_formulas(_page_formulas(page))
+    if not lines and not formulas:
+        return ""
+    block = [f"【第 {page_no} 页】", *lines]
+    if formulas:
+        block.append("〔本页公式 LaTeX（按阅读顺序）〕")
+        block.extend(
+            f"{i}. " + ("（行内）" if "inline" in f["class_name"].lower() else "")
+            + "$" + f["latex"] + "$"
+            for i, f in enumerate(formulas, 1))
+    return "\n".join(block)
+
+
 def article_text(doc: dict, *, max_chars: int = MAX_ARTICLE_CHARS) -> str:
     """把整篇正文压成给对话模型看的文本：**每页正文 + 该页公式的 LaTeX**。
-
-    为什么公式要单独列在页尾：解析时公式字形被擦成等长空格（见 `pdf_parser` 包文档），
-    正文里那些空位看不出公式内容；把该页公式按阅读顺序列出来，模型就能把两者对上。
 
     `doc` 是存储层的版式文档（`store.read_doc()` 的返回值），这里只读 `pages`；
     没有可读内容时返回空串，调用方据此省略整个正文段。超过 `max_chars` 时**按页
@@ -366,28 +414,9 @@ def article_text(doc: dict, *, max_chars: int = MAX_ARTICLE_CHARS) -> str:
     used = 0
     kept = 0
     for pi, pg in enumerate(pages, start=1):
-        if not isinstance(pg, dict):
+        text = page_text(pg, pi)
+        if not text:
             continue
-        lines: list[str] = []
-        for blk in pg.get("texts") or []:
-            if not isinstance(blk, dict):
-                continue
-            if blk.get("kind") == "formula" and str(blk.get("latex") or "").strip():
-                continue                   # 旧数据的公式块：内容并入页尾公式列表
-            t = str(blk.get("text") or "").strip()
-            if t:
-                lines.append(t)
-        formulas = _ordered_formulas(_page_formulas(pg))
-        if not lines and not formulas:
-            continue
-        block = [f"【第 {pi} 页】", *lines]
-        if formulas:
-            block.append("〔本页公式 LaTeX（按阅读顺序）〕")
-            block.extend(
-                f"{i}. " + ("（行内）" if "inline" in f["class_name"].lower() else "")
-                + "$" + f["latex"] + "$"
-                for i, f in enumerate(formulas, 1))
-        text = "\n".join(block)
         size = len(text) + 2
         if used + size > max_chars:
             if kept == 0:                  # 第一页就超长：至少给出截断后的开头
@@ -403,14 +432,9 @@ def article_text(doc: dict, *, max_chars: int = MAX_ARTICLE_CHARS) -> str:
     return "\n\n".join(chunks)
 
 
-def build_summary(translator: Translator, *, title: str, notes: list[dict],
-                  pages: int = 0, progress: float = 0.0,
-                  previous: dict | None = None, chat=None) -> dict:
-    """把笔记整理成结构化摘要。LLM 不可用时抛 `LlmUnavailable`。
-
-    `previous` 是上一版整理（**可能被用户手改过**），`chat` 是已发生的对话：
-    两者都作为素材一起喂进去 —— 所以「重新整理」是把讨论成果并进来，而不是推倒重来。
-    """
+def _summary_prompt(*, title: str, notes: list[dict], pages: int = 0,
+                    progress: float = 0.0, previous: dict | None = None,
+                    chat=None) -> str:
     if not notes:
         raise LlmUnavailable("还没有笔记可以整理：先在正文里选中句子写几条笔记")
     head = [f"论文标题：{title or '（未知）'}"]
@@ -425,20 +449,44 @@ def build_summary(translator: Translator, *, title: str, notes: list[dict],
     if convo:
         parts.append("===== 我们之后的对话 =====\n" + convo)
     parts.append("请按要求输出这一版的 JSON。")
-    return clean_summary(translator.chat_json(_SUMMARY_SYSTEM, "\n\n".join(parts),
+    return "\n\n".join(parts)
+
+
+def build_summary(translator: Translator, *, title: str, notes: list[dict],
+                  pages: int = 0, progress: float = 0.0,
+                  previous: dict | None = None, chat=None) -> dict:
+    """把笔记整理成结构化摘要。LLM 不可用时抛 `LlmUnavailable`。
+
+    `previous` 是上一版整理（**可能被用户手改过**），`chat` 是已发生的对话：
+    两者都作为素材一起喂进去 —— 所以「重新整理」是把讨论成果并进来，而不是推倒重来。
+    """
+    user = _summary_prompt(title=title, notes=notes, pages=pages,
+                           progress=progress, previous=previous, chat=chat)
+    return clean_summary(translator.chat_json(_SUMMARY_SYSTEM, user,
                                               temperature=0.2))
 
 
+async def build_summary_async(translator: Translator, *, title: str, notes: list[dict],
+                              pages: int = 0, progress: float = 0.0,
+                              previous: dict | None = None, chat=None) -> dict:
+    """`build_summary()` 的异步版（LLM 请求不占工作线程）。"""
+    user = _summary_prompt(title=title, notes=notes, pages=pages,
+                           progress=progress, previous=previous, chat=chat)
+    return clean_summary(await translator.chat_json_async(
+        _SUMMARY_SYSTEM, user, temperature=0.2))
+
 def reply_chat(translator: Translator, *, title: str, notes: list[dict],
                summary: dict | None, history: list[dict], message: str,
-               article: str = "") -> str:
+               article: str = "", images: list | None = None) -> str:
     """带着这篇的正文、笔记与摘要回答一轮，返回助手正文。
 
     `article` 是整篇正文（含每页公式 LaTeX，`article_text()` 生成）；不传也照常能聊，
-    只是模型看不到全文。
+    只是模型看不到全文。`images` 是附加图片：带 `label` 的 dict（论文配图，进会话上下文）
+    或字符串 URL（附在本次提问上），经由 Responses API 的 `input_image` 发给模型。
     """
     system, msgs = chat_payload(title=title, notes=notes, summary=summary,
-                                history=history, message=message, article=article)
+                                history=history, message=message, article=article,
+                                images=images)
     reply = (translator.chat(system, msgs, temperature=0.5) or "").strip()
     if not reply:
         raise LlmUnavailable("模型没有返回内容，请重试")
@@ -447,7 +495,7 @@ def reply_chat(translator: Translator, *, title: str, notes: list[dict],
 
 def reply_chat_stream(translator: Translator, *, title: str, notes: list[dict],
                       summary: dict | None, history: list[dict], message: str,
-                      article: str = "") -> Iterator[str]:
+                      article: str = "", images: list | None = None) -> Iterator[str]:
     """流式版 `reply_chat()`：返回一个**逐段 yield 正文增量**的生成器。
 
     与 `reply_chat()` 一样，参数不对/没配 LLM 会在**调用时**立即抛
@@ -455,7 +503,8 @@ def reply_chat_stream(translator: Translator, *, title: str, notes: list[dict],
     总长仍然招在 `MAX_REPLY_CHARS` 以内 —— 超了就停，免得模型跑飞。
     """
     system, msgs = chat_payload(title=title, notes=notes, summary=summary,
-                                history=history, message=message, article=article)
+                                history=history, message=message, article=article,
+                                images=images)
     return _cap_chunks(translator.chat_stream(system, msgs, temperature=0.5),
                        MAX_REPLY_CHARS)
 
@@ -475,36 +524,120 @@ def _cap_chunks(chunks: Iterable[str], limit: int) -> Iterator[str]:
         yield text
 
 
+def _context_images(images) -> list[dict]:
+    """把传入图片列表规整成 `{url, label}`。
+
+    元素可以是字符串（data URL / URL），也可以是 dict：
+    `{"url": "...", "label": "第 3 页 · Figure · 图注：…"}`（也接受 `image_url` / `data_url` / `text`）。
+    没有地址的项丢掉。
+    """
+    rows: list[dict] = []
+    for img in images if isinstance(images, list) else []:
+        if isinstance(img, str):
+            url, label = img.strip(), ""
+        elif isinstance(img, dict):
+            raw = img.get("image_url")
+            url = str(raw.get("url") if isinstance(raw, dict) else (raw or "")).strip()
+            if not url:
+                url = str(img.get("url") or img.get("data_url") or "").strip()
+            label = " ".join(str(img.get("label") or img.get("text") or "").split())
+        else:
+            continue
+        if url:
+            rows.append({"url": url, "label": label})
+    return rows
+
+
+def _section_ref_text(rows) -> str:
+    lines: list[str] = []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("id"):
+            lines.append(f"[{row['id']}] {row.get('title') or ''}".strip())
+        elif isinstance(row, str) and row.strip():
+            lines.append(row.strip())
+    return "\n".join(lines)
+
+
 def chat_payload(*, title: str, notes: list[dict], summary: dict | None,
                  history: list[dict], message: str,
-                 article: str = "") -> tuple[str, list[dict]]:
+                 article: str = "", outline: str = "",
+                 loaded_sections: list | None = None,
+                 images: list | None = None) -> tuple[str, list[dict]]:
     """拼出对话要发给模型的 `(system, messages)`。两个对话入口共用。
 
-    `article`（`article_text()` 生成的整篇正文 + 每页公式 LaTeX）放在**历史最前**
-    （标题之后）—— 模型从第一轮起就带着全文语境，而不是只看到笔记。
+    `article`（`article_text()` 生成的整篇正文）与 `outline`（目录）二选一：
+    目录模式下只给目录和此前已读章节标题，正文由 Agent 通过 `read_section`
+    按需读取；`loaded_sections` 是 `[{id, title}]`，只列出章节不重复正文。
+
+    `messages` 保持 chat 风格；图片可以写在历史消息的 `content` 分片数组或 `images`
+    字段里，也可以由 `images` 传入（字符串 URL，或带 `label` 的 `{"url", "label"}`），
+    由 `agents/llm.py` 统一转成 Responses 的 `input_image`：
+
+    * **带 `label` 的**（论文配图：页码 / 图注标签） → 在消息最前面拼成一条多模态
+      上下文消息（“论文配图（共 N 张）”：每张前面一段标签文字 + 一张图），与论文正文
+      一起作为会话上下文；
+    * **不带 `label` 的** → 仍作为本次提问的附图挂在最后一条 user 消息上；
+    * 多模态历史原样透传，不会被裁掉。
     """
-    message = (message or "").strip()
-    if not message:
+    message = _plain_text(message).strip()
+    rows = _context_images(images)
+    if not message and not rows:
         raise LlmUnavailable("请输入内容")
     ctx = [f"===== 论文标题 =====\n{title or '（未知）'}"]
     article = (article or "").strip()
+    outline = (outline or "").strip()
     if article:
         ctx.append("===== 论文正文（公式位置在正文里是空格；每页末尾附有该页公式的"
                    " LaTeX 列表）=====\n" + article)
+    elif outline:
+        ctx.append("===== 论文目录（正文按需读取：用 read_section 按 section_id 取对应章节，"
+                   "read_page 取指定页；公式位置在正文里是空格，每页末尾附该页公式 LaTeX）"
+                   "=====\n" + outline)
     else:
-        ctx.append("（本次没拿到论文正文，只能依据笔记与整理回答；"
+        ctx.append("（本次没拿到论文正文或目录，只能依据笔记与整理回答；"
                    "涉及正文内容时请说明这一点）")
+    refs = _section_ref_text(loaded_sections)
+    if refs:
+        ctx.append("===== 此前已读章节（需要正文可再次 read_section）=====\n" + refs)
     ctx.extend([
         f"===== 我的笔记（共 {len(notes)} 条）=====\n{notes_text(notes)}",
         "===== 已生成的笔记整理 =====\n" + (summary_text(summary) or "（还没生成整理）"),
     ])
+    labeled = [row for row in rows if row["label"]]
+    question_images = [row["url"] for row in rows if not row["label"]]
     msgs: list[dict] = []
+    if labeled:
+        parts: list[dict] = [{
+            "type": "text",
+            "text": (f"===== 论文配图（共 {len(labeled)} 张）=====\n"
+                     "以下图片是论文里的插图，已按页码顺序附上；每张图前面的文字是它的"
+                     "页码 / 图注。回答涉及图片内容时请结合这些配图并标注页码，"
+                     "不要编造图片里没画的东西。"),
+        }]
+        for row in labeled:
+            parts.append({"type": "text", "text": row["label"]})
+            parts.append({"type": "image_url", "image_url": {"url": row["url"]}})
+        msgs.append({"role": "user", "content": parts})
     for m in (history or [])[-MAX_HISTORY:]:
         if not isinstance(m, dict):
             continue
         role = m.get("role")
-        content = (m.get("content") or "").strip()
-        if role in ("user", "assistant") and content:
-            msgs.append({"role": role, "content": content})
-    msgs.append({"role": "user", "content": message})
+        content = m.get("content")
+        if isinstance(content, list):
+            # 多模态历史（选区截图等）原样保留，由 agents/llm.py 转成 Responses 内容项
+            keep = bool(content)
+        else:
+            content = _plain_text(content).strip()
+            keep = bool(content)
+        if role in ("user", "assistant") and keep:
+            row = {"role": role, "content": content}
+            history_images = m.get("images")
+            if isinstance(history_images, list) and history_images:
+                row["images"] = history_images
+            msgs.append(row)
+    if question_images:
+        msgs.append({"role": "user", "content": message
+                     if message else "请看附带的图片内容。", "images": question_images})
+    else:
+        msgs.append({"role": "user", "content": message})
     return _CHAT_SYSTEM + "\n\n" + "\n\n".join(ctx), msgs

@@ -7,6 +7,8 @@
 | --- | --- |
 | `note_out.py` | 机械导出 / Agent 导出：论文分节 + 笔记 + 统计报告（纯数据转换） |
 | `note_out_image.py` | 机械图片导出：Matplotlib + XKCD 三栏版式 PNG；Agent 绘图技能在沙盒运行生成代码 |
+| `ref_verify.py` | 阅读页「文献核验」：后台/同步核验、进度与统一结果读写（`refverify`） |
+| `refs_search.py` | 参考文献检索纯函数层：OpenAlex / Crossref / arXiv / 网页搜索 |
 
 对外只暴露 `note_out` 的公共函数（`server/api/export.py` / `server/api/transfer.py` 从这里 import）：
 
@@ -28,6 +30,7 @@ from .note_out import (
     check_references,
     export_filename,
     export_paper,
+    export_paper_async,
     merge_agent_report,
     paper_authors,
     to_json,
@@ -39,6 +42,6 @@ __all__ = [
     "build_sections", "build_fulltext", "build_figures", "check_references",
     "build_notes", "build_mechanical_report", "merge_agent_report",
     "build_ai_summary", "paper_authors",
-    "export_paper", "to_json", "export_filename",
+    "export_paper", "export_paper_async", "to_json", "export_filename",
     "render_image", "THEMES",
 ]

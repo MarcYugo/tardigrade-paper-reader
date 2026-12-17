@@ -130,6 +130,7 @@ body.marquee-on .pages * { cursor: crosshair !important; user-select: none !impo
   max-width: 100%;
   box-sizing: border-box;
   overflow-x: auto;
+  pointer-events: auto;      /* 表格块要能点中（选中它写表格笔记） */
 }
 .blk.sy .sytable-title {
   width: 100%;
@@ -250,6 +251,15 @@ body.marquee-on .pages * { cursor: crosshair !important; user-select: none !impo
 .blk.ul .katex-inline,
 .blk.ul .katex-inline .katex,
 .blk.ul .katex-inline .katex * { white-space: nowrap; }
+/* 上标文献引用（`^{1,2}`）：保留带 data-g 的原 span（供 .cite 点击卡片），
+   隐藏 `^{`/`}` 标记，把编号显示成上标。字号用 !important 盖过 styleRun 内联值。 */
+.blk.ul .rn.ul-ref-sup,
+.blk.ul .mspan.ul-ref-sup {
+  font-size: .72em !important;
+  vertical-align: super;
+  line-height: 1;
+}
+.blk.ul .ul-sup-mark { display: none; }
 
 /* ============ 本地解析方案的表格（reader2.js::buildTextItem） ============
    表格是 kind="table" 的块，HTML 由 SLANet_plus 识别、前端白名单渲染。

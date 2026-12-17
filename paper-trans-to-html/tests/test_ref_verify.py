@@ -1,11 +1,11 @@
-"""参考文献核验（`backend/ref_verify.py`）：状态映射 / 信任程度 / 结果合并。
+"""参考文献核验（`backend/notes_out/ref_verify.py`）：状态映射 / 信任程度 / 结果合并。
 
 不联网：只测「学术库证据 → 前端记录」的归一化与 `attach_verify()` 的对齐规则。
-真实检索能力见 `backend/refs_search.py`（顺序检索 / 最高置信度兑底）。
+真实检索能力见 `backend/notes_out/refs_search.py`（顺序检索 / 最高置信度兑底）。
 """
 import unittest
 
-from backend import ref_verify as rv
+from backend.notes_out import ref_verify as rv
 
 
 class _FakeStore:
@@ -418,7 +418,7 @@ class TitleGuessTest(unittest.TestCase):
     """
 
     def assertTitle(self, raw, expect):
-        from backend.agents.skills.note_out_parse import _guess_title
+        from backend.agents.tools.note_out_parse import _guess_title
         self.assertEqual(_guess_title(raw), expect)
 
     def test_authors_and_title_joined_without_period(self):

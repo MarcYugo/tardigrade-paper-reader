@@ -46,6 +46,7 @@ from .refs import (
     _first_author_surname,
     _map_links,
     _map_numeric_citations,
+    _map_superscript_citations,
     _merge_links,
     _region_blocks,
     _scan_author_year_citations,
@@ -242,8 +243,10 @@ def build_unlimited_ocr_refs(doc: dict) -> dict:
                                  exclude_source_blocks=region_ids)
     numeric = [link for link in _map_numeric_citations(pages, True, entries, unique)
                if link["block"] not in region_ids]
+    # 上标数字引用（`^{1,2}` / `^{4-8}`）：unlimited_ocr 的常见引用形态
+    superscript = _map_superscript_citations(pages, True, entries, region_ids)
     author_year = _scan_author_year_citations(pages, True, entries, region_ids)
-    links = _merge_links(linked, numeric, author_year)
+    links = _merge_links(linked, numeric, superscript, author_year)
     _attach_uris(pages, entries, unique)
 
     info["entries"] = entries

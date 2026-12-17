@@ -35,6 +35,37 @@ window.R2ItemUl = function (env) {
     ? looksLikeCite
     : (s) => UL_CITE_RE.test(String(s == null ? "" : s).trim());
 
+  /* 上标模式文献引用：unlimited_ocr 输出成 `^{1,2}` / `^{4-8}` / `^{[28]}` /
+     `^{5,6,7,\dagger}`。后端 pdf_refs 按同一规则映射成 links；前端不能把它交给
+     KaTeX（KaTeX 宿主会替掉原字形、没有 `[data-g]` span，`.cite` 标记无处可打），
+     所以在 ulInlineMath 里保留原 span，隐藏 `^{` / `}` 定界符并显示成上标。 */
+  function ulIsSupCite(s) {
+    const m = /^\^\{\s*([^{}\n]{1,40}?)\s*\}$/.exec(String(s == null ? "" : s).trim());
+    if (!m) return false;
+    const inner = m[1].replace(/\\dagger|\\ast|\\star|[*†‡]/g, "")
+      .replace(/[\[\]]/g, "").trim();
+    if (!inner || !/\d/.test(inner) || /^[-\u2013\u2014]/.test(inner)) return false;
+    return /^[\d\s,;，、\-\u2013\u2014]+$/.test(inner);
+  }
+  function ulHideSupMarks(sp) {
+    if (!sp || (sp.querySelector && sp.querySelector(".ul-sup-mark"))) return;
+    const txt = sp.textContent || "";
+    if (!/[\^{}]/.test(txt)) return;
+    const frag = document.createDocumentFragment();
+    for (const ch of txt) {
+      if (ch === "^" || ch === "{" || ch === "}") {
+        const h = document.createElement("span");
+        h.className = "ul-sup-mark";
+        h.textContent = ch;
+        frag.appendChild(h);
+      } else {
+        frag.appendChild(document.createTextNode(ch));
+      }
+    }
+    sp.textContent = "";
+    sp.appendChild(frag);
+  }
+
   /* 旧数据兼容：老 doc.json 里定界符没摘（文本还留着 `$ x(t) \\in \\mathbb{R}^N $`），
      解析侧没下发 `t.math`，公式就只能看见 LaTeX 源码。这里按与后端
      `backend/backend_unlimited_ocr._text_with_math` 同样的判据**就地补一遍**：摘掉定界符、
@@ -322,6 +353,15 @@ window.R2ItemUl = function (env) {
     for (const [miKey, spans] of byMi) {
       const f = list[parseInt(miKey, 10)];
       if (!f) continue;
+      // 上标引用：保留 .mspan（带 data-g，r2-refs 才能打 .cite 标记），
+      // 只做上标样式 + 隐藏 `^{`/`}` 标记，不走 KaTeX。
+      if (ulIsSupCite(f.latex)) {
+        for (const sp of spans) {
+          sp.classList.add("ul-ref-sup");
+          ulHideSupMarks(sp);
+        }
+        continue;
+      }
       const host = document.createElement("span");
       host.className = "katex-inline";
       host.dataset.mi = miKey;
@@ -333,7 +373,7 @@ window.R2ItemUl = function (env) {
       if (!ok) continue;                       // 保底：原字形仍在（没被删）
       const first = spans[0];
       // 高亮/选中/笔记下划线是加在 span 上的：跟着公式一起搬到 KaTeX 宿主上
-      for (const cls of ["hl", "hasnote", "sel"])
+      for (const cls of ["hl", "hasnote", "hasnote-math", "sel"])
         if (first.classList.contains(cls)) host.classList.add(cls);
       if (first.dataset.hl) host.dataset.hl = first.dataset.hl;
       for (const st of ["background", "color", "textShadow"])

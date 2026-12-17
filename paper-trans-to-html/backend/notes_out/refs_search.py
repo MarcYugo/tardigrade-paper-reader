@@ -41,9 +41,9 @@ from xml.etree import ElementTree
 
 import httpx
 
-from .agents.skills.note_out_parse import (_find_doi, _find_year,
+from ..agents.tools.note_out_parse import (_find_doi, _find_year,
                                            _norm_text, _title_similarity)
-from .envfile import env_value as _env_value
+from ..envfile import env_value as _env_value
 
 log = logging.getLogger(__name__)
 

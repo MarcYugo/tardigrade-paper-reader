@@ -78,12 +78,16 @@
     </div>
   </main>
 
-  <!-- 随阅读视口悬浮的 AI 辅助阅读：左边聊思路，右边是笔记整理（读到 ≥95% 自动整理一次）。 -->
-  <section class="ai-end" id="aiEnd">
+  <!-- 随阅读视口悬浮的 AI 辅助阅读：左边聊思路，右边是笔记整理（读到 ≥95% 自动整理一次）。
+       初始就写成「收起态」（默认收起，见 r2-ai.js 的 aiCollapsed），避免首屏先按展开态
+       画出来、等 JS 读到 localStorage 后再收起 —— 那样会闪一下大面板。JS 若读到上次是
+       展开态，会在装配时直接展开。 -->
+  <!-- style="visibility:hidden"：等 r2-ai.js 的 positionAiCard() 算好位置再显示，避免先藏在角上再跳过去 -->
+  <section class="ai-end ai-collapsed" id="aiEnd" style="visibility:hidden">
     <div class="ai-in">
       <div class="ai-head">
-        <button class="ai-collapse" id="aiToggle" type="button" aria-expanded="true"
-                aria-controls="aiBody" title="收起 AI 辅助阅读和笔记">
+        <button class="ai-collapse" id="aiToggle" type="button" aria-expanded="false"
+                aria-controls="aiBody" aria-label="展开 AI 辅助阅读和笔记" title="展开 AI 辅助阅读和笔记">
           <i class="ai-mark" aria-hidden="true"></i>
           <span>AI 辅助阅读与笔记</span>
           <span class="ai-collapse-icon" aria-hidden="true"></span>
@@ -93,12 +97,16 @@
         <button class="btn ghost" id="aiRegen" type="button" title="按当前笔记重新整理一次">重新整理</button>
         <button class="btn ghost" id="aiClear" type="button" title="只清掉对话，整理结果保留">清空对话</button>
       </div>
-      <div class="ai-body" id="aiBody" aria-labelledby="aiToggle">
+      <div class="ai-body" id="aiBody" aria-labelledby="aiToggle" hidden>
         <div class="ai-chat" id="aiChat">
           <div class="ai-msgs" id="aiMsgs"></div>
           <div class="ai-send">
-            <textarea id="aiText" rows="2" spellcheck="false"
-                      placeholder="提问、要求添加独立笔记，或让 AI 定位论文/笔记（Enter 发送，Shift+Enter 换行）"></textarea>
+            <div class="ai-composer">
+              <!-- 「加入会话」加入的选中内容小块元素（由 r2-ai.js 渲染） -->
+              <div class="ai-ctx" id="aiCtx" hidden></div>
+              <textarea id="aiText" rows="2" spellcheck="false"
+                        placeholder="提问、要求添加独立笔记，或让 AI 定位论文/笔记（Enter 发送，Shift+Enter 换行）"></textarea>
+            </div>
             <button class="btn primary" id="aiSend" type="button">发送</button>
           </div>
         </div>
@@ -150,7 +158,9 @@
     <span class="sep"></span>
     <button data-a="hl" id="fbHl">标注</button>
     <button data-a="note" id="fbNote">笔记</button>
+    <button data-a="fnote" id="fbFNote" hidden>公式笔记</button>
     <button data-a="copy" id="fbCopy">复制</button>
+    <button data-a="chat" id="fbChat" title="把所选内容加入 AI 辅助阅读的输入框">加入会话</button>
     <span class="sep"></span>
     <button data-a="close" id="fbClose" style="color:#9fb0c8">✕</button>
     <div class="hmenu" id="hmenu">

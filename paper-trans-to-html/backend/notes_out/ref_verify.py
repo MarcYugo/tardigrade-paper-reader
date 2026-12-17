@@ -36,14 +36,16 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import inspect
 import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any
 
-from .agents.skills.note_out_parse import (_find_arxiv, _find_doi,
+from ..agents.tools.note_out_parse import (_find_arxiv, _find_doi,
                                            _find_year, _guess_authors,
                                            _guess_title)
 from .refs_search import reset_sources, verify_reference
@@ -246,7 +248,7 @@ def entries_from_refs(refs_entries: list[dict]) -> list[dict]:
 
 def collect_entries(doc: dict) -> list[dict]:
     """论文 → 统一条目列表（阅读页与导出共用，避免两边的编号对不上）。"""
-    from .pdf_refs import build_refs
+    from ..pdf_refs import build_refs
     raw = [e for e in ((build_refs(doc) or {}).get("entries") or [])
            if isinstance(e, dict)]
     return entries_from_refs(raw)
@@ -542,9 +544,9 @@ def _counts(records) -> dict:
 # =====================================================================
 def verify_references(doc: dict, *, store=None, doc_id: str = "",
                       cfg: dict | None = None, refresh: bool = False,
-                      only_pending: bool = False, progress=None,
-                      workers: int = WORKERS, deadline: float = DEADLINE,
-                      should_stop=None) -> dict:
+                      only_pending: bool = False, only_failed: bool = False,
+                      progress=None, workers: int = WORKERS,
+                      deadline: float = DEADLINE, should_stop=None) -> dict:
     """把这篇论文的**整张参考文献列表**核验一遍（阻塞，调用方放进线程池）。
 
     `cfg` 是当前账号的学术库配置（`OPENALEX_API_KEY` / `SCHOLARLY_MAILTO` /
@@ -559,8 +561,10 @@ def verify_references(doc: dict, *, store=None, doc_id: str = "",
 
     三种入口：
       * 默认：复用 `passed`（永远）与 `failed`（7 天内），只补查没有结论的条目；
-      * `only_pending=True`（「重新核验」按钮）：连过期的 `failed` 也复用，
+      * `only_pending=True`（「核验未核验的」按钮）：连过期的 `failed` 也复用，
         **只查还没结论的条目**（超时 / 限流的那几条）；
+      * `only_failed=True`（「核验未通过的文献」按钮）：**只复用已通过的结论**，
+        `failed` / `pending` 的条目重新联网核验；
       * `refresh=True`（「强制重新联网核验」）：全部重查。
 
     `should_stop` 是可选的「停止核验」回调（`threading.Event.is_set`）：每轮调度前
@@ -579,10 +583,18 @@ def verify_references(doc: dict, *, store=None, doc_id: str = "",
     lock = _lock(f"ref-verify:{doc_id or id(doc)}")
     with lock:
         reset_sources()
-        reuse_failed_all = only_pending and not refresh
+        reuse_failed_all = only_pending and not refresh and not only_failed
         stored = {} if refresh else load_records(store, doc_id, entries)
         state = {key: rec for key, rec in stored.items()
                  if _reusable(rec, reuse_failed_all=reuse_failed_all)}
+        if only_failed and not refresh:
+            # 「核验未通过的文献」：只复用已通过的结论（verified / likely），
+            # failed / unverified 的条目留给本轮重查。
+            state = {
+                key: rec for key, rec in state.items()
+                if str((rec.get("evidence") or {}).get("status") or "")
+                .strip().lower() in ("verified", "likely")
+            }
         reused = len(state)
         total = len(entries)
         todo = [e for e in entries if e["key"] not in state]
@@ -737,7 +749,9 @@ def verify_references(doc: dict, *, store=None, doc_id: str = "",
 
 def start_verify(doc: dict, *, store=None, doc_id: str = "", cfg: dict | None = None,
                  refresh: bool = False, only_pending: bool = False,
-                 workers: int = WORKERS, deadline: float = DEADLINE) -> dict:
+                 only_failed: bool = False,
+                 workers: int = WORKERS, deadline: float = DEADLINE,
+                 verify_runner=None, mode: str = "mechanical") -> dict:
     """在**后台线程**里启动一轮核验，立刻返回进度（不阻塞 HTTP 请求）。
 
     为什么不用 `run_in_threadpool` 等结果：那样核验的寿命就跟这次请求绑在一起 ——
@@ -750,6 +764,12 @@ def start_verify(doc: dict, *, store=None, doc_id: str = "", cfg: dict | None = 
         （避免重复联网 / 触发学术库或网页搜索限流）；
       * 想提前收工就调 `stop_verify()`（前端「停止核验」按钮）：它是**协作式**的，
         只停下发新任务，已在跑的几条会自然结束，已完成的结果照常落库。
+
+    `verify_runner`：可选的核验实现（如 `agents/skills/ref_verify.py` 的 Agent 技能），
+    签名为 `runner(*, doc, store, doc_id, cfg, refresh, only_pending, progress,
+    should_stop)`，返回与 `verify_references()` 同形的结果；为空时走机械核验。
+    `mode`：写进运行状态的来源标记（`mechanical` / `agent`），结束时以 runner 返回的
+    `result["mode"]` 为准（Agent 不可用时 runner 内部会回退并改写它）。
     """
     key = doc_id or f"id:{id(doc)}"
     stop_ev = threading.Event()      # 本轮核验的「停止」信号（协作式，见 verify_references）
@@ -773,10 +793,12 @@ def start_verify(doc: dict, *, store=None, doc_id: str = "", cfg: dict | None = 
                        STATUS_PENDING: 0, "total": 0},
             "refresh": bool(refresh),
             "only_pending": bool(only_pending),
+            "only_failed": bool(only_failed),
             "stopping": False,
             "stopped": False,
             "error": "",
             "message": "",
+            "mode": str(mode or "mechanical"),
         }
         _RUNS[key] = status
         _STOPS[key] = stop_ev
@@ -786,12 +808,29 @@ def start_verify(doc: dict, *, store=None, doc_id: str = "", cfg: dict | None = 
             status.update({"done": int(done), "total": int(total),
                            "reused": int(reused), "counts": dict(counts)})
 
+    def _run_verification() -> dict:
+        kwargs = dict(doc=doc, store=store, doc_id=doc_id, cfg=cfg,
+                      refresh=refresh, only_pending=only_pending,
+                      only_failed=only_failed,
+                      progress=on_progress, should_stop=stop_ev.is_set)
+        if verify_runner is not None:
+            return verify_runner(**kwargs)
+        return verify_references(**kwargs, workers=workers, deadline=deadline)
+
     def runner() -> None:
         try:
-            result = verify_references(
-                doc, store=store, doc_id=doc_id, cfg=cfg, refresh=refresh,
-                only_pending=only_pending, workers=workers, deadline=deadline,
-                progress=on_progress, should_stop=stop_ev.is_set)
+            result = _run_verification()
+            if inspect.isawaitable(result):      # 异步 runner：后台线程里跑一个事件循环
+                async def _run_async():
+                    try:
+                        return await result
+                    finally:
+                        try:
+                            from ..agents.llm import close_async_clients
+                            await close_async_clients()
+                        except Exception:
+                            pass
+                result = asyncio.run(_run_async())
         except Exception as exc:              # 后台线程里的异常只能记在状态里
             log.warning("参考文献核验异常：%s", doc_id or "-", exc_info=True)
             with _RUNS_GUARD:
@@ -812,6 +851,8 @@ def start_verify(doc: dict, *, store=None, doc_id: str = "", cfg: dict | None = 
                     "elapsed_ms": int(result.get("elapsed_ms") or 0),
                     "message": str(result.get("message") or ""),
                     "stopped": bool(result.get("stopped")),
+                    "mode": str(result.get("mode") or status.get("mode")
+                                or "mechanical"),
                 })
         finally:
             with _RUNS_GUARD:
@@ -881,5 +922,6 @@ def attach_verify(refs: dict, store, doc_id: str) -> dict:
             "counts": dict(status.get("counts") or {}),
             "error": status.get("error") or "",
             "message": status.get("message") or "",
+            "mode": status.get("mode") or "",
         }
     return refs

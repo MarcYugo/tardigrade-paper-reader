@@ -11,10 +11,12 @@ from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from ... import converter, pdf_refs as refs_mod, ref_verify as ref_verify_mod
+from ... import converter, pdf_refs as refs_mod
+from ...notes_out import ref_verify as ref_verify_mod
 from .. import parser_config, runtime
 from ..config import DATA_DIR
 from ..deps import doc_access, require_doc, require_user
+from ..factories import llm_for_async
 from ..views import doc_slice, doc_view
 from .settings import scholar_agent_config
 
@@ -155,7 +157,7 @@ def api_doc_refs(request: Request, doc_id: str):
     数据结构见 `backend/pdf_refs/refs.py`。
 
     另外把**已存的文献核验结果**并进 `entries[i].verify`（链接 / 信任程度 / 三态状态，
-    见 `backend/ref_verify.py`）：只读缓存、不联网，核验由下面的 POST 接口触发。
+    见 `backend/notes_out/ref_verify.py`）：只读缓存、不联网，核验由下面的 POST 接口触发。
     还有 `verify`（总计数与核验时间）供前端弹窗/角标用。
     """
     doc_access(request, doc_id)
@@ -170,7 +172,13 @@ def api_doc_refs(request: Request, doc_id: str):
 @router.post("/api/doc/{doc_id}/refs/verify")
 async def api_doc_refs_verify(request: Request, doc_id: str,
                               payload: dict = Body(default=None)):
-    """用 Agent 的学术库检索工具链把**整张参考文献列表**核验一遍。
+    """用学术库检索工具链把**整张参考文献列表**核验一遍。
+
+    路径选择：**LLM 已配置且测试连通** → 触发 `agents/skills/ref_verify.py` 的
+    Agent 技能（LLM 提取标题 / 作者 / 年份 / DOI / arXiv，再调 `verify_references`
+    工具检索 OpenAlex → Crossref → arXiv → 网页搜索）；**LLM 未配置 / 测试不连通 /
+    Agent 失败** → 自动回退 `notes_out/ref_verify.py` 的机械核验（启发式解析 + 同一检索层）。
+    两条路径的结果都写回同一份 `refverify` 存储。
 
     逐条给 OpenAlex / Crossref / arXiv / 网页搜索检索，得到文献链接与
     信任程度，并把结果**跟论文数据一样存进存储后端**（`store.set_refverify`）：
@@ -180,9 +188,10 @@ async def api_doc_refs_verify(request: Request, doc_id: str,
     前端用下面的 `GET .../refs/verify/status` 轮询进度。这样关弹窗 / 刷新页面
     都不会把核验打断（原来放在 `run_in_threadpool` 里，跟请求同生共死）。
 
-    body / query：`only_pending=true`（「重新核验」按钮）只查**还没有结论**的条目，
+    body / query：`only_pending=true`（「核验未核验的」按钮）只查**还没有结论**的条目，
     已通过 / 已不通过的一律复用（连过期的“不通过”也不再重查）；
-    `refresh=true`（「强制重新联网核验」）则全部重查。
+    `only_failed=true`（「核验未通过的文献」按钮）只复用已通过的结论，failed / pending
+    的条目重新联网核验；`refresh=true`（「强制重新联网核验」）则全部重查。
     需要「可写」权限（会写入这篇论文的共享数据）；核验可能耗时几十秒。
     """
     doc_access(request, doc_id, "write")
@@ -192,11 +201,27 @@ async def api_doc_refs_verify(request: Request, doc_id: str,
         doc = runtime.store.read_doc(doc_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, "文档数据缺失") from exc
+    cfg = scholar_agent_config(runtime.settings.scholar_merged(user["username"]))
+    llm = llm_for_async(user["username"])
+    if getattr(llm, "ready", False):
+        # LLM 已配置：优先走 Agent 技能（内部会先测连通，不通/失败自动回退机械核验）
+        from ...agents.skills.ref_verify import run_ref_verify_or_fallback_async
+
+        def verify_runner(**kwargs):
+            return run_ref_verify_or_fallback_async(llm, **kwargs)
+
+        return ref_verify_mod.start_verify(
+            doc, store=runtime.store, doc_id=doc_id, cfg=cfg,
+            refresh=bool(payload.get("refresh")),
+            only_pending=bool(payload.get("only_pending")),
+            only_failed=bool(payload.get("only_failed")),
+            verify_runner=verify_runner, mode="agent")
     return ref_verify_mod.start_verify(
-        doc, store=runtime.store, doc_id=doc_id,
-        cfg=scholar_agent_config(runtime.settings.scholar_merged(user["username"])),
+        doc, store=runtime.store, doc_id=doc_id, cfg=cfg,
         refresh=bool(payload.get("refresh")),
-        only_pending=bool(payload.get("only_pending")))
+        only_pending=bool(payload.get("only_pending")),
+        only_failed=bool(payload.get("only_failed")),
+        mode="mechanical")
 
 
 @router.post("/api/doc/{doc_id}/refs/verify/stop")

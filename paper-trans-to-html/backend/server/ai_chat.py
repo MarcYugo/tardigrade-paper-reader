@@ -12,6 +12,7 @@ from functools import partial
 
 import anyio
 
+from .. import paper_sections
 from ..agents.llm import LlmUnavailable
 from ..agents.skills.ai_read import (add_summary_item, locate_page,
                                     locate_text_block)
@@ -23,6 +24,7 @@ from . import runtime
 log = logging.getLogger("uvicorn.error")
 
 AI_KEEP_TURNS = 40          # 每篇保留的对话条数（user+assistant 合计）
+AI_KEEP_SECTIONS = 20       # 记住最近读过的章节（只存 section_id，不存正文）
 AI_MAX_MESSAGE = 4000       # 单条提问长度上限
 AI_TRIGGER_PROGRESS = 0.95  # 读到这个进度就自动整理笔记（前端用它决定何时触发）
 
@@ -86,13 +88,36 @@ def merge_notes(notes: list[dict], anno: dict) -> list[dict]:
     ])
 
 
-def build_tool_executor(*, doc: dict, anno: dict, ai: dict, doc_id: str,
+def build_tool_executor(*, doc: dict, sections: list[dict] | None = None,
+                        anno: dict, ai: dict, doc_id: str,
                         pending_navigation: dict | None, navigation_answer):
-    """注入给 Agent 的工具实现：写整理卡片 / 定位论文或笔记。
+    """注入给 Agent 的工具实现：读章节 / 写整理卡片 / 定位论文或笔记。
 
     导航先回 `confirmation` 让前端征求用户同意，只有用户确认过的那次跳转才真正执行。
+    读取章节是只读操作，直接返回正文；已读 section_id 记进 `ai.chat_state`。
     """
+    sections = sections or []
+    state = ai.get("chat_state") if isinstance(ai.get("chat_state"), dict) else {}
+    loaded_ids = [str(x) for x in state.get("loaded_sections") or []
+                  if isinstance(x, str)]
+
     def execute_tool(name: str, args: dict) -> dict:
+        if name == "read_section":
+            section_id = args.get("section_id")
+            if not isinstance(section_id, str) or not section_id.strip():
+                return {"ok": False, "message": "章节 ID 格式无效"}
+            result = paper_sections.read_section(
+                doc, sections, section_id, part=args.get("part") or 1)
+            if result.get("ok"):
+                sid = result["section"]["id"]
+                if sid not in loaded_ids:
+                    loaded_ids.append(sid)
+                    ai["chat_state"] = {
+                        "loaded_sections": loaded_ids[-AI_KEEP_SECTIONS:]}
+            return result
+        if name == "read_page":
+            return paper_sections.read_page(doc, args.get("page"))
+
         if name == "add_note_to_summary":
             # 写进右侧整理卡片（不新建笔记）：卡片为空时按分区先建起来
             result, summary = add_summary_item(ai.get("summary"), args)
@@ -168,7 +193,8 @@ def build_tool_executor(*, doc: dict, anno: dict, ai: dict, doc_id: str,
     return execute_tool
 
 
-def build_tool_executor_async(*, doc: dict, anno: dict, ai: dict, doc_id: str,
+def build_tool_executor_async(*, doc: dict, sections: list[dict] | None = None,
+                              anno: dict, ai: dict, doc_id: str,
                               pending_navigation: dict | None, navigation_answer):
     """`build_tool_executor` 的异步门面：同步执行器放线程里跑。
 
@@ -177,7 +203,7 @@ def build_tool_executor_async(*, doc: dict, anno: dict, ai: dict, doc_id: str,
     只在工具真正执行时短暂借用一下工作线程。
     """
     sync_execute = build_tool_executor(
-        doc=doc, anno=anno, ai=ai, doc_id=doc_id,
+        doc=doc, sections=sections, anno=anno, ai=ai, doc_id=doc_id,
         pending_navigation=pending_navigation, navigation_answer=navigation_answer)
 
     async def execute_tool(name: str, args: dict) -> dict:

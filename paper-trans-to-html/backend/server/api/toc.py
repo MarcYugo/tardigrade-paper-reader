@@ -1,59 +1,19 @@
-"""侧栏目录：PDF 书签优先，没有书签时用 LLM 从全文提取。"""
+"""侧栏目录：PDF 书签优先，没有书签时触发 `toc` Agent 技能从全文提取。"""
 from __future__ import annotations
 
-import datetime
-import logging
-
 from fastapi import APIRouter, Body, HTTPException, Request
-from starlette.concurrency import run_in_threadpool
 
 from ...agents.llm import LlmUnavailable
-from ...translate import extract_outline
+from ...agents.skills.toc import build_outline_context, run_toc_agent_async
 from .. import runtime
 from ..deps import doc_access, require_user
-from ..factories import translator_for
+from ..factories import llm_for_async
 
 
 router = APIRouter()
-log = logging.getLogger("uvicorn.error")
 
-
-def _outline_context(doc: dict, max_chars: int = 14000) -> str:
-    """把正文压成“按页给出候选标题行”的文本，呭给 LLM 排目录。
-
-    标题几乎都短且不以句号结尾，所以只收短行（解析器标为 heading 的块优先保留），
-    这样 token 花在刀刃上、正文长句不会淹没标题。
-    """
-    lines: list[str] = []
-    used = 0
-    all_pages = doc.get("pages") or []
-    for pi, pg in enumerate(all_pages, start=1):
-        picked: list[str] = []
-        for blk in pg.get("texts") or []:
-            t = " ".join((blk.get("text") or "").split())
-            if not t:
-                continue
-            label = (blk.get("label") or "").lower()
-            # Surya 分支的块自带归一化 kind（"heading"）；其它后端的老口径按标签名猜
-            heading_like = (blk.get("kind") == "heading"
-                            or label in ("title", "heading", "section", "section_header",
-                                         "sectionheader", "paragraph_title",
-                                         "doc_title", "sub_title"))
-            if not heading_like and (len(t) > 120 or t.endswith((".", "。", ";", "；", ","))):
-                continue
-            picked.append(t[:160])
-            if len(picked) >= 40:          # 一页最多 40 行
-                break
-        if not picked:
-            continue
-        chunk = [f"【第{pi}页】", *picked]
-        size = sum(len(x) + 1 for x in chunk)
-        if used + size > max_chars:
-            lines.append(f"…（后面还有 {len(all_pages) - pi + 1} 页，已省略）")
-            break
-        lines.extend(chunk)
-        used += size
-    return "\n".join(lines)
+# 兼容旧写法/旧文档：候选标题行构造已迁入 `agents/skills/toc.py`
+_outline_context = build_outline_context
 
 
 @router.get("/api/doc/{doc_id}/toc")
@@ -66,8 +26,10 @@ def api_get_toc(request: Request, doc_id: str):
 
 @router.post("/api/doc/{doc_id}/toc")
 async def api_build_toc(request: Request, doc_id: str, payload: dict = Body(default=None)):
-    """用 LLM 从全文提取目录。`{"force": true}` = 忽略已存的、重新提取。
+    """触发 `toc` Agent 技能从全文提取目录。`{"force": true}` = 忽略已存的、重新提取。
 
+    流程：把正文压成按页候选标题行 → `agents/skills/toc.py` 的 Agent 识别章节 →
+    调用 `save_toc` 工具 → 清洗/夹紧页码后写回记录（`toc` / `toc_source="llm"`）。
     目录存在记录里、大家共用，所以需要写权限。
     """
     rec, _perm = doc_access(request, doc_id, "write")
@@ -79,22 +41,14 @@ async def api_build_toc(request: Request, doc_id: str, payload: dict = Body(defa
     except FileNotFoundError as exc:
         raise HTTPException(404, "文档数据缺失") from exc
 
-    context = _outline_context(doc)
-    if not context.strip():
+    if not build_outline_context(doc).strip():
         raise HTTPException(400, "这篇论文没有可用来提取目录的文本")
     try:
-        items = await run_in_threadpool(
-            extract_outline, translator_for(user["username"]),
-            doc.get("title") or "", context)
+        items = await run_toc_agent_async(
+            llm_for_async(user["username"]), doc=doc,
+            title=doc.get("title") or "", store=runtime.store, doc_id=doc_id)
     except LlmUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     if not items:
         raise HTTPException(400, "没能从全文里识别出章节标题")
-
-    total = max(1, int(doc.get("num_pages") or 0))
-    for it in items:                      # LLM 偶尔给越界页码，夹一下
-        it["page"] = min(max(1, it.get("page") or 1), total)
-    runtime.store.update_record(doc_id, toc=items, toc_source="llm",
-                        toc_at=datetime.datetime.now().isoformat(timespec="seconds"))
-    log.info("已用 LLM 为 %s 提取目录：%d 条", doc_id, len(items))
     return {"items": items, "source": "llm"}

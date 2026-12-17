@@ -141,6 +141,8 @@ window.R2Selection = function (env) {
     for (const meta of metas) {
       const fb = byId.get(String(meta.id));
       if (!fb) continue;
+      /* 公式自己的笔记 key（与页面/顺序无关的稳定标识）：点击 .fbox 时用它写「公式笔记」。 */
+      fb._noteKey = "@fb:" + pi + ":" + String(meta.id);
       const copies = Array.isArray(meta.copy) ? meta.copy : [];
       const first = copies.find(c => c && c.id && c.end > c.start);
       let item = first ? env.findItem(first.id) : null;
@@ -172,7 +174,11 @@ window.R2Selection = function (env) {
         if (ld && /\S/.test(ld.text || "")) ref = { item, si: env.sentOf(item, a) };
       }
       if (!ref) ref = nearestSentenceRef(meta, pi);
-      if (ref) fb._selectRef = ref;
+      if (ref) {
+        fb._selectRef = ref;
+        // 公式笔记的卡片宿主 = 它锚定的文字块（与句子笔记同一套 .nbox 布局）
+        if (env.registerNoteHost) env.registerNoteHost(fb._noteKey, ref.item);
+      }
     }
   }
 
@@ -206,19 +212,71 @@ window.R2Selection = function (env) {
     return best;
   }
 
-  function formulaSelectionTarget(target) {
-    if (!target) return null;
-    if (target._selectRef) return { host: target, ref: target._selectRef };
-    const blk = target.closest(".blk");
+  /* 点击的元素 → 公式「对象靶标」：{ kind:"formula", key, el, latex, ... }
+     覆盖三类公式：
+       · 页面级 .fbox（本地解析方案，行内/独立公式）→ key = "@fb:<pi>:<boxId>"
+       · 流式排版的 .katex-inline[data-mi] / .mathbox.inline[data-mi] → key = "<块id>#m<mi>"
+       · 公式块 .mathbox（整块就是公式、没有句子）→ key = "<块id>"
+     拿不到稳定 key 时返回 null（不产生公式笔记入口）。 */
+  function formulaTargetFromEl(el) {
+    if (!el || !el.closest) return null;
+    const fbox = el.matches(".fbox") ? el : el.closest(".fbox");
+    if (fbox) {
+      const pi = parseInt(fbox.dataset.pi, 10);
+      const key = fbox._noteKey || ("@fb:" + (isNaN(pi) ? 0 : pi) + ":" + fbox.dataset.boxId);
+      return { kind: "formula", key, el: fbox, latex: fbox.dataset.latex || "",
+               inline: fbox.dataset.cls === "InlineFormula", pi: isNaN(pi) ? -1 : pi };
+    }
+    const katex = el.matches(".katex-inline[data-mi]") ? el : el.closest(".katex-inline[data-mi]");
+    if (katex) {
+      const blk = katex.closest(".blk");
+      const item = blk && env.findItem(blk.dataset.id);
+      if (!item) return null;
+      const mi = parseInt(katex.dataset.mi, 10);
+      const f = item.inlineMath && item.inlineMath[mi];
+      return { kind: "formula", key: item.id + "#m" + mi, el: katex,
+               latex: (f && f.latex) || katex.dataset.latex || "", mi, item, inline: true, pi: item.pi };
+    }
+    const mb = el.matches(".mathbox") ? el : el.closest(".mathbox");
+    if (!mb) return null;
+    const blk = mb.closest(".blk");
     const item = blk && env.findItem(blk.dataset.id);
     if (!item) return null;
-    if (target.matches(".mathbox.inline")) {
-      const formula = item.inlineMath && item.inlineMath[parseInt(target.dataset.mi, 10)];
-      if (formula && item.sents.length)
-        return { host: target, ref: { item, si: env.sentOf(item, formula.a) }, inline: true };
+    const mi = mb.dataset.mi != null ? parseInt(mb.dataset.mi, 10) : -1;
+    if (mi >= 0 && mb.matches(".mathbox.inline")) {
+      // 兼容旧数据：块内行内公式覆盖层（.mathbox.inline[data-mi]）
+      const f = item.inlineMath && item.inlineMath[mi];
+      return { kind: "formula", key: item.id + "#m" + mi, el: mb,
+               latex: (f && f.latex) || mb.dataset.latex || "", mi, item, inline: true, pi: item.pi };
+    }
+    // 整块公式（没有可切句的正文）：key 就用块 id，笔记直接挂在块自己的 nbox 上
+    return { kind: "formula", key: item.id, el: mb,
+             latex: mb.dataset.latex || item.latex || "", item, block: true, pi: item.pi };
+  }
+
+  function formulaSelectionTarget(target) {
+    if (!target) return null;
+    const obj = formulaTargetFromEl(target);
+    if (target._selectRef) return { host: target, ref: target._selectRef, obj };
+    const blk = target.closest(".blk");
+    const item = blk && env.findItem(blk.dataset.id);
+    if (!item) return obj && obj.block ? { host: target, ref: null, obj } : null;
+    // 行内公式（.katex-inline[data-mi] / .mathbox.inline[data-mi]）：选中它所在的那一句
+    const ki = target.matches(".katex-inline[data-mi]") ? target : target.closest(".katex-inline[data-mi]");
+    const mathEl = ki || (target.matches(".mathbox.inline") ? target : null);
+    if (mathEl) {
+      const mi = parseInt(mathEl.dataset.mi, 10);
+      const formula = item.inlineMath && item.inlineMath[mi];
+      if (formula && item.sents.length) {
+        return { host: mathEl, ref: { item, si: env.sentOf(item, formula.a) }, inline: true,
+                 obj: { kind: "formula", key: item.id + "#m" + mi, el: mathEl,
+                        latex: formula.latex || mathEl.dataset.latex || "", mi, item, inline: true, pi: item.pi } };
+      }
     }
     if (item.sents.length)
-      return { host: target, ref: { item, si: fallbackSentence(item, item.y + item.h / 2) } };
+      return { host: target, ref: { item, si: fallbackSentence(item, item.y + item.h / 2) }, obj };
+    // 整块公式（无句子）：直接作为对象选中，不再去页面上找“最近的一句”
+    if (obj && obj.block) return { host: target, ref: null, obj };
     const page = env.pages[item.pi];
     if (!page) return null;
     const r = target.getBoundingClientRect();
@@ -242,7 +300,10 @@ window.R2Selection = function (env) {
 
   /* ---- 应用/清除选中高亮（可多句、跨块跨页） ---- */
   function applySelRanges() {
-    document.querySelectorAll(".fbox.formula-sel").forEach(box => box.classList.remove("formula-sel"));
+    document.querySelectorAll(".fbox.formula-sel, .obj-sel").forEach(box => {
+      box.classList.remove("formula-sel");
+      box.classList.remove("obj-sel");
+    });
     for (const id in env.itemById) {
       const it = env.itemById[id];
       if (it.selRanges && it.selRanges.length) { it.selRanges = []; env.rebuildItem(it); }
@@ -258,6 +319,7 @@ window.R2Selection = function (env) {
     for (const [it, ranges] of byItem) { it.selRanges = ranges; env.rebuildItem(it); }
     if (env.sel.formulaBox && env.sel.formulaBox.classList.contains("fbox"))
       env.sel.formulaBox.classList.add("formula-sel");
+    if (env.sel.target && env.sel.target.el) env.sel.target.el.classList.add("obj-sel");
     /* 公式框标亮只认**选句锚点**（`_selectRef`）。旧写法按 `_copyRange` 与句子区间
        相交判断：分离式公式的占位落在别的段落块里时，点一个公式会把另一行的公式框
        也描上蓝框（`p3s1` 的尾部空行就是这类“孤儿占位”）。 */
@@ -269,13 +331,22 @@ window.R2Selection = function (env) {
       }
     }
   }
-  function setSelection(refs, silent, formulaBox) {
+  function setSelection(refs, silent, formulaBox, formulaTarget) {
     if (!refs || !refs.length) { clearSelection(); return; }
-    const formulaOnly = !!formulaBox && !formulaBox.matches(".mathbox.inline") &&
+    const formulaOnly = !!formulaBox && !formulaBox.matches(".mathbox.inline, .katex-inline") &&
       formulaBox.dataset.cls !== "InlineFormula";
-    env.sel = { sents: refs.slice(), formulaBox: formulaBox || null, formulaOnly };
+    env.sel = { sents: refs.slice(), formulaBox: formulaBox || null, formulaOnly,
+                formulaTarget: formulaTarget || null, target: null };
     applySelRanges();
     if (!silent) { env.updateBar(); env.placeBar(); }
+  }
+  /* 对象选中（图片 / 整块公式）：没有句子，只带一个对象靶标 */
+  function setTargetSelection(obj) {
+    if (!obj || !obj.el) { clearSelection(); return; }
+    env.sel = { sents: [], formulaBox: obj.kind === "formula" ? obj.el : null,
+                formulaOnly: true, formulaTarget: null, target: obj };
+    applySelRanges();
+    env.updateBar(); env.placeBar();
   }
   function clearSelection() {
     env.sel = null;
@@ -505,9 +576,10 @@ window.R2Selection = function (env) {
   }
 
   let dragging = false, formulaSelecting = false, dragFrom = null, dragAppliedAt = 0;
+  const FORMULA_SEL = ".fbox, .mathbox.inline, .blk.has-math .mathbox, .katex-inline[data-mi]";
   env.pagesEl.addEventListener("mousedown", e => {
     if (e.button !== 0) return;
-    if (e.target.closest(".fbox, .mathbox.inline, .blk.has-math .mathbox")) {
+    if (e.target.closest(FORMULA_SEL)) {
       formulaSelecting = true;
       dragging = false;
       dragFrom = null;
@@ -577,15 +649,35 @@ window.R2Selection = function (env) {
 
   env.pagesEl.addEventListener("click", e => {
     if (Date.now() - dragAppliedAt < 350) return;   // 刚用拖拽选完，别被 click 收成单句
-    const formula = e.target.closest(".fbox, .mathbox.inline, .blk.has-math .mathbox");
+    const formula = e.target.closest(FORMULA_SEL);
     if (formula) {
       const target = formulaSelectionTarget(formula);
-      if (target) setSelection([target.ref], false, target.host);
+      if (!target) { clearSelection(); return; }
+      if (target.ref) setSelection([target.ref], false, target.host, target.obj || null);
+      else if (target.obj) setTargetSelection(target.obj);
       else clearSelection();
       return;
     }
-    // 图 / 页码不是文字：点它们照旧清掉选中
-    if (e.target.closest(".img, .pagenum")) { clearSelection(); return; }
+    // 图片：作为对象选中（可以直接给它写笔记）；图片笔记卡里的点击已 stopPropagation
+    const imgEl = e.target.closest(".img");
+    if (imgEl) {
+      const key = imgEl.dataset.noteKey;
+      const imgItem = key && env.noteHostOf ? env.noteHostOf(key) : null;
+      if (imgItem) setTargetSelection({ kind: "img", key, el: imgEl, item: imgItem, pi: imgItem.pi });
+      else clearSelection();
+      return;
+    }
+    // 表格：作为对象选中（表格没有可切句的正文，直接给它写表格笔记）
+    const tableEl = e.target.closest(".ultable, .sytable, .lctable");
+    if (tableEl) {
+      const tblBlk = tableEl.closest(".blk");
+      const tblItem = tblBlk && env.findItem(tblBlk.dataset.id);
+      if (tblItem) setTargetSelection({ kind: "table", key: tblItem.id, el: tableEl, item: tblItem, pi: tblItem.pi });
+      else clearSelection();
+      return;
+    }
+    // 页码不是文字：点它照旧清掉选中
+    if (e.target.closest(".pagenum")) { clearSelection(); return; }
     const blk = e.target.closest(".blk");
     let item = null, hitY = e.clientY / env.GZ();       // hitY 是布局坐标(见文件顶部坐标说明)
     if (blk) {
@@ -608,7 +700,7 @@ window.R2Selection = function (env) {
   /* ============ 对外接口 ============ */
   return {
     selCount, selAnchor, selItems, selKeys, isSelRef, refsBetween, pageOfItem,
-    setSelection, clearSelection, selectSentence, refreshSelectionVisual,
-    attachFormulaBoxes, applySelRanges,
+    setSelection, setTargetSelection, clearSelection, selectSentence, refreshSelectionVisual,
+    attachFormulaBoxes, applySelRanges, formulaTargetFromEl,
   };
 };

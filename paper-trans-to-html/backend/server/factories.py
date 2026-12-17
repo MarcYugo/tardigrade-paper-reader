@@ -1,7 +1,7 @@
 """按账号装配 LLM / 翻译服务（配置口径统一走 `settings.translator_config`）。"""
 from __future__ import annotations
 
-from ..agents.llm import LlmClient
+from ..agents.llm import AsyncLlmClient, LlmClient
 from ..translate import Translator
 from . import runtime
 
@@ -27,3 +27,8 @@ def llm_for(username: str) -> LlmClient:
     只是这里只取对话/工具调用需要的那一层，不包翻译业务。
     """
     return LlmClient(config_file=runtime.settings.translator_config(username))
+
+
+def llm_for_async(username: str) -> AsyncLlmClient:
+    """按账号装配**异步 LLM 客户端**（异步技能 / 工具循环用，共享异步连接池）。"""
+    return AsyncLlmClient(config_file=runtime.settings.translator_config(username))
