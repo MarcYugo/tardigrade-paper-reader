@@ -384,8 +384,11 @@ window.R2Layout = function (env) {
     box.style.position = side ? "absolute" : "";
     box.style.minWidth = side ? "0" : "";
     box.style.width = side ? env.noteW + "px" : "";
+    // nbox 绝对定位的包含块是 `.exp`（README：exp 是 position:absolute），
+    // 它的页面 x = 块 x + exp.left，所以这里要再减掉 exp.left 才是真正的侧栏位置。
+    const expLeft = it.exp ? (parseFloat(it.exp.style.left) || 0) : 0;
     box.style.left = side
-      ? (env.noteLeft - it.x - (it.ulXShift || 0)) + "px" : "";
+      ? (env.noteLeft - it.x - (it.ulXShift || 0) - expLeft) + "px" : "";
     if (!side) box.style.top = "";
   }
   // 右侧笔记卡：先按“各宿主锚点”定高，再自上而下依次避让；返回最底部(页面坐标)
@@ -438,8 +441,6 @@ window.R2Layout = function (env) {
     if (!pg) return;
     const items = pg.items;
 
-    for (const it of items) if (it.nbox) applyNoteSide(it);
-
     /* 卡片宽度默认 = **所在栏的宽度**（不是块的宽度）。
        块常常只是同一行被公式切开的一小段，按块宽出卡就会一行宽一行窄。
        但「窄且多行」的块是**独立的一格**（作者署名/机构、并列的小块）：它旁边的
@@ -484,6 +485,12 @@ window.R2Layout = function (env) {
         it.exp.style.width = "";
       }
     }
+
+    /* nbox 的 offset parent 是 `.exp`（position:absolute），而 `applyNoteSide` 里的
+       `noteLeft - it.x` 是按**块**坐标系算的 —— 必须把 `.exp` 自身的 left 偏移减掉，
+       否则居中/按栏对齐的图片、公式块（exp.left 为负）会把侧栏卡片带进页面里。
+       所以这一步必须放在上面定完 `.exp.left` 之后。 */
+    for (const it of items) if (it.nbox) applyNoteSide(it);
 
     for (const it of items) {
       it.expH = 0; it.expW = 0;

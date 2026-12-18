@@ -1,14 +1,14 @@
 <div align="center">
-  <table border="0" cellspacing="0" cellpadding="0">
+  <table border="0" cellspacing="0" cellpadding="0" style="border: none; border-collapse: collapse; box-shadow: none;">
     <tr>
-      <td align="center" valign="middle">
+      <td align="center" valign="middle" style="border: none; padding: 0;">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="./paper-trans-to-html/frontend/logo/tardigrade3-light.svg">
           <img src="./paper-trans-to-html/frontend/logo/tardigrade3.svg" alt="Tardigrade Logo" width="40" height="40">
         </picture>
       </td>
-      <td align="left" valign="middle">
-        <h2 style="font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade Paper Reader · PDF to HTML</h2>
+      <td align="left" valign="middle" style="border: none; padding: 0 0 0 8px;">
+        <h2 style="border: none; padding: 0; margin: 0; font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade Paper Reader · PDF to HTML</h2>
       </td>
     </tr>
   </table>
@@ -114,30 +114,15 @@ timeline
 <summary>📋 View detailed update notes (click to expand)</summary>
 
 1. [26/10/8] Separated surya parsing from pymupdf parsing. The PDF parsing and rendering paths are now independent, which fixes formula and image ghosting in surya parsing, and adds table rendering.
-   
-   <center>
-    <img src="./function_display/formulas.png" width=400px><img src="./function_display/tables.png" width=400px>
-   </center>
 
 2. [26/10/8] Added multiple target languages for translation.
-   
-   <center>
-   <img src="./function_display/translate.png" width=400px>
-   </center>
 
 3. [26/10/8] Added Markdown-style rendering to AI-assisted reading.
 4. [26/10/11] Added the Unlimited-OCR parsing and rendering path, and changed the table rendering style to three-line tables.
-   
-   <center><img src="./function_display/table-style.png" width=400px></center>
 
 5. [26/10/16] Added reference link display for local pymupdf parsing / surya parsing / unlimited-ocr parsing, so references no longer need to be looked up manually. unlimited-ocr parsing is unstable (it seems less reliable after the 26/10/14 update).
-   
-   <center><img src="./function_display/citation2.png" width=400px></center>
-   <center><img src="./function_display/citation3.png" width=400px></center>
 
 6. [26/10/30] a. Added a local parsing solution using pymupdf + OXR layout analysis model + quantized texify + SLANet, which works well for PDFs compiled from LaTeX; b. Improved reference display: persistent info cards and author-year citation display; c. Translation cards can now display formulas.
-   
-   <center><img src="./function_display/translate-formula2.png" width=400px></center>
 
 7. [26/11/7] a. Unlimited-OCR now supports calls to the official API; b. Added an Agent for AI-assisted reading that can locate related paper content / notes through chat and help write note content; c. New logo (tardigrade triangular 3D art collage style).
 
@@ -338,7 +323,7 @@ Parses paper PDFs into **data that can reproduce the original layout** (text blo
 			<td align="center"><strong>🖥️ Local parsing</strong><br><sub>pymupdf + OXR + texify + SLANet</sub></td>
 			<td>No GPU or external services required, works right after installation<br><sub>Models must be downloaded in advance, see <a href="./paper-trans-to-html/backend/pdf_parser/local_parse_pipeline/README.md">local_parse_pipeline/README.md</a></sub></td>
 			<td>
-				<ul>
+				<ul style="font-size: 0.9em;">
 					<li>Text restored according to the original PDF line boxes, font sizes, fonts, and colors</li>
 					<li>Figures extracted automatically (embedded images and vector charts), filtering out full-page backgrounds and overly small images</li>
 					<li>Display and inline formulas handled via font recognition + texify conversion</li>
@@ -350,7 +335,7 @@ Parses paper PDFs into **data that can reproduce the original layout** (text blo
 			<td align="center"><strong>📄 Surya</strong><br><sub>Surya 2 inference service</sub></td>
 			<td>Connects to server-side layout analysis and full-page recognition<br><sub>See <code>services/surya_doc_parse_service</code> for deployment</sub></td>
 			<td>
-				<ul>
+				<ul style="font-size: 0.9em;">
 					<li>Restores reading order by layout blocks, and figures are cropped and saved automatically</li>
 					<li>Tables keep their structure, and formulas are recognized as LaTeX and rendered as math formulas</li>
 					<li>Digital papers still follow the original exact layout, while scanned documents are restored from recognition results</li>
@@ -362,7 +347,7 @@ Parses paper PDFs into **data that can reproduce the original layout** (text blo
 			<td align="center"><strong>🔍 Unlimited-OCR</strong><br><sub>Unlimited-OCR inference service / official API</sub></td>
 			<td>See <code>services/unlimited_ocr_service</code> for local service deployment; automatically switches to the official API when no local deployment is found<br><sub>The API requires creating an app on the Baidu AI Cloud platform and configuring <code>unlimited_ocr_online_api_key</code> and <code>unlimited_ocr_online_secret_key</code> in <code>config.json</code></sub></td>
 			<td>
-				<ul>
+				<ul style="font-size: 0.9em;">
 					<li>The Unlimited-OCR model performs layout analysis and detection / recognition of text, figures, and tables</li>
 					<li>Recognized page by page, covering text, images, and tables</li>
 				</ul>
@@ -418,39 +403,30 @@ LLM TOC extraction is merged into an agent skill and is extracted by inputting 1
 
 <table>
 	<tr>
-		<td align="center"><img src="./function_display/1.log-in-switch-out.gif" width=400px></td>
-		<td align="center"><img src="./function_display/2.config.gif" width=400px></td>
+		<td align="center"><img src="./function_display/1.login-out.gif" width=400px></td>
+		<td align="center"><img src="./function_display/2.llm-config.gif" width=400px></td>
 	</tr>
 </table>
 
-### 3. Paper loading and deletion, annotation, notes, and translation
+### 2. Paper loading and note sharing
 
 <table>
 	<tr>
-		<td align="center"><img src="./function_display/3.paper-load-del.gif" width=400px></td>
-		<td align="center"><img src="./function_display/4.highlight-mark-translate.gif" width=400px></td>
+		<td align="center"><img src="./function_display/3.paper-load-delete.gif" width=400px></td>
+		<td align="center"><img src="./function_display/6.notes-share.gif" width=400px></td>
 	</tr>
 </table>
 
-### 4. Note organization and AI assistance, note sharing
+### 3. Reading features and assisted reading
 
 <table>
 	<tr>
-		<td align="center"><img src="./function_display/5.note-ai-assitant.gif" width=400px></td>
-		<td align="center"><img src="./function_display/6.note-share.gif" width=400px></td>
+		<td align="center"><img src="./function_display/4.reader-functions.gif" width=400px></td>
+		<td align="center"><img src="./function_display/5.assistant-reading.gif" width=400px></td>
 	</tr>
 </table>
 
-### 5. Note and content locating, adding notes
-
-<table>
-	<tr>
-		<td align="center"><img src="./function_display/7.agent-location.gif" width=400px></td>
-		<td align="center"><img src="./function_display/8.agent-write-notes.gif" width=400px></td>
-	</tr>
-</table>
-
-### 6. Note export (image export example)
+### 4. Note export (image export example)
 
 Exporting note images with the Agent requires starting the sandbox container `services/draw_sandbox_service`.
 

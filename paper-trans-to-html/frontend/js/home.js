@@ -17,7 +17,8 @@
 
   /* ---------- 文件夹（iOS 风格拖拽打包） ----------
      数据：folders = [{ id, name, docs: [docId…] }]，一篇论文只属于一个文件夹。
-     存储：localStorage，按当前账号分开存（换账号不会串）。
+     存储：随账号存在服务端 `users.prefs.folders`（/api/prefs），换浏览器/换设备一致；
+            localStorage 只做本地缓存（断网/接口报错时兜底，旧版本数据首次读取时迁移上去）。
      交互：卡片拖到另一张卡片上 → 新建文件夹（或并入对方所在文件夹）；
            卡片拖到文件夹块上 → 放入；文件夹块拖到文件夹块上 → 合并；
            点文件夹块 → 毛玻璃面板里展开，可以把卡片拖到面板外/底部区域移出。 */
@@ -27,19 +28,74 @@
   let drag = null;                 // { kind: "doc" | "folder", id, from: "grid" | "folder" }
   let folderBgEl = null;
   let USER = "user";
+  let folderSaveTimer = null;
+  let folderSaveBusy = false;
+  let folderSaveDirty = false;
+  let folderSaveWarned = false;
 
   function folderKey() { return FOLDERS_KEY + ":" + USER; }
-  function loadFolders() {
+  function normalizeFolders(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter(f => f && f.id && Array.isArray(f.docs))
+      .map(f => ({ id: String(f.id), name: String(f.name || "文件夹"),
+                   docs: f.docs.map(String) }));
+  }
+  /* 本地缓存（只加速与兜底，真正的“账号数据”在服务端） */
+  function cacheFolders() {
+    try { localStorage.setItem(folderKey(), JSON.stringify({ v: 1, folders })); } catch (e) { /* ignore */ }
+  }
+  function loadLocalFolders() {
     try {
       const raw = localStorage.getItem(folderKey());
       const j = raw ? JSON.parse(raw) : null;
-      folders = ((j && Array.isArray(j.folders)) ? j.folders : [])
-        .filter(f => f && f.id && Array.isArray(f.docs))
-        .map(f => ({ id: String(f.id), name: String(f.name || "文件夹"), docs: f.docs.map(String) }));
+      folders = normalizeFolders(j && j.folders);
     } catch (e) { folders = []; }
   }
+  function snapshotFolders() {
+    return folders.map(f => ({ id: f.id, name: f.name, docs: f.docs.slice() }));
+  }
+  /* 合并短时间内的多次修改（拖拽/改名连着触发），只发一次请求 */
   function saveFolders() {
-    try { localStorage.setItem(folderKey(), JSON.stringify({ v: 1, folders })); } catch (e) { /* ignore */ }
+    cacheFolders();
+    folderSaveDirty = true;
+    if (folderSaveTimer || folderSaveBusy) return;
+    folderSaveTimer = setTimeout(flushFolderSave, 150);
+  }
+  async function flushFolderSave() {
+    folderSaveTimer = null;
+    if (folderSaveBusy || !folderSaveDirty) return;
+    folderSaveBusy = true;
+    folderSaveDirty = false;
+    try {
+      await api("/api/prefs", { method: "POST", json: { folders: snapshotFolders() }, keepalive: true });
+      folderSaveWarned = false;
+    } catch (err) {
+      folderSaveDirty = true;                 // 下次操作时重试；本地缓存已是最新
+      if (!folderSaveWarned) {
+        folderSaveWarned = true;
+        toast("文件夹没能同步到账号：" + err.message, 4000);
+      }
+    } finally {
+      folderSaveBusy = false;
+      if (folderSaveDirty && !folderSaveTimer && !folderSaveWarned) {
+        folderSaveTimer = setTimeout(flushFolderSave, 800);
+      }
+    }
+  }
+  /* 进页时以服务端为准；服务端还没有 folders（升级后首次）且本地有老数据 → 迁移一次 */
+  async function syncFoldersFromServer() {
+    let prefs = null;
+    try { prefs = await api("/api/prefs"); } catch (e) { prefs = null; }
+    if (prefs && Array.isArray(prefs.folders)) {
+      folders = normalizeFolders(prefs.folders);
+      cacheFolders();
+      return;
+    }
+    loadLocalFolders();
+    if (prefs && folders.length) {
+      folderSaveDirty = true;
+      await flushFolderSave();
+    }
   }
   function newFolderId() { return "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function docOf(id) { return allDocs.find(d => d.id === id) || null; }
@@ -538,13 +594,13 @@
   // 进度/笔记数：回到前台就重新拉一次列表，保证和阅读页显示的一致。
   window.addEventListener("pageshow", e => { if (e.persisted) load(); });
 
-  /* 文件夹按账号存：先拿到用户名，再读本地记录，最后拉论文列表 */
+  /* 文件夹按账号存在服务端：先拿到用户名，再拉账号偏好里的文件夹，最后拉论文列表 */
   (async function init() {
     try {
       const st = await authStatus();
       USER = (st && st.username) || "user";
     } catch (e) { USER = "user"; }
-    loadFolders();
+    await syncFoldersFromServer();
     await load();
   })();
 })();

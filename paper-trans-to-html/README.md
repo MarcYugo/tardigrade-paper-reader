@@ -1,14 +1,14 @@
 <div align="center">
-  <table border="0" cellspacing="0" cellpadding="0">
+  <table border="0" cellspacing="0" cellpadding="0" style="border: none; border-collapse: collapse; box-shadow: none;">
     <tr>
-      <td align="center" valign="middle">
+      <td align="center" valign="middle" style="border: none; padding: 0;">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="./frontend/logo/tardigrade3-light.svg">
-          <img src="./frontend/logo/tardigrade3.svg" alt="Tardigrade Logo" width="40" height="40">
+          <source media="(prefers-color-scheme: dark)" srcset="./paper-trans-to-html/frontend/logo/tardigrade3-light.svg">
+          <img src="./paper-trans-to-html/frontend/logo/tardigrade3.svg" alt="Tardigrade Logo" width="40" height="40">
         </picture>
       </td>
-      <td align="left" valign="middle">
-        <h2>Tardigrade 论文阅读器 · PDF 转 HTML</h2>
+      <td align="left" valign="middle" style="border: none; padding: 0 0 0 8px;">
+        <h2 style="border: none; padding: 0; margin: 0; font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', '等线', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade 论文阅读器 · PDF 转 HTML</h2>
       </td>
     </tr>
   </table>

@@ -17,8 +17,56 @@ from ..factories import default_translator
 PREFS_HL_MAX = 3          # 自定义高亮色槽位数（与服务端存的高亮色键 c1/c2/c3 对应）
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+# 文件夹（首页拖拽收纳）：存 users.prefs.folders，随账号走，换浏览器/换设备都一致
+FOLDERS_MAX = 200         # 每个账号最多多少个文件夹
+FOLDER_DOCS_MAX = 500     # 单个文件夹最多多少篇论文
+FOLDER_NAME_MAX = 40      # 文件夹名长度上限（前端输入框 maxlength=24，这里留余量）
+FOLDER_ID_MAX = 64
+
 router = APIRouter()
 log = logging.getLogger("uvicorn.error")
+
+
+def _clean_folders(raw) -> list[dict]:
+    """校验并规范化前端提交的文件夹列表。
+
+    结构：`[{id, name, docs: [docId…]}]`。只保留已知字段、去重、截断超长内容。
+    """
+    if not isinstance(raw, list):
+        raise HTTPException(400, "folders 需为数组")
+    if len(raw) > FOLDERS_MAX:
+        raise HTTPException(400, f"文件夹数量过多（最多 {FOLDERS_MAX} 个）")
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "folders 每项需为对象")
+        fid = str(item.get("id") or "").strip()
+        if not fid or len(fid) > FOLDER_ID_MAX:
+            raise HTTPException(400, "文件夹缺少合法 id")
+        if fid in seen_ids:
+            continue
+        seen_ids.add(fid)
+        name = " ".join(str(item.get("name") or "").split())[:FOLDER_NAME_MAX] or "文件夹"
+        raw_docs = item.get("docs")
+        if raw_docs is None:
+            raw_docs = []
+        if not isinstance(raw_docs, list):
+            raise HTTPException(400, "文件夹 docs 需为数组")
+        docs: list[str] = []
+        seen_docs: set[str] = set()
+        for d in raw_docs:
+            if not isinstance(d, (str, int)):
+                continue
+            did = str(d).strip()
+            if not did or did in seen_docs:
+                continue
+            seen_docs.add(did)
+            docs.append(did)
+            if len(docs) >= FOLDER_DOCS_MAX:
+                break
+        out.append({"id": fid, "name": name, "docs": docs})
+    return out
 
 
 @router.get("/api/auth/status")
@@ -123,14 +171,17 @@ def api_get_prefs(request: Request):
     """当前账号的偏好。注意：**随账号存**，不同账号互不影响。"""
     user = require_user(request)
     prefs = runtime.auth.get_prefs(user["username"])
+    folders = prefs.get("folders")
     return {"hl_colors": prefs.get("hl_colors") or [],
             "show_zh": prefs.get("show_zh"),
-            "theme": prefs.get("theme")}
+            "theme": prefs.get("theme"),
+            # 没存过时返回 None（前端据此判断“服务端还没有文件夹”，做一次本地数据迁移）
+            "folders": folders if isinstance(folders, list) else None}
 
 
 @router.post("/api/prefs")
 def api_set_prefs(request: Request, payload: dict = Body(...)):
-    """保存当前账号的偏好：3 个自定义高亮色 + “显示译文”开关 + 明/暗主题。"""
+    """保存当前账号的偏好：3 个自定义高亮色 + “显示译文”开关 + 明/暗主题 + 文件夹。"""
     user = require_user(request)
     patch: dict = {}
     if "hl_colors" in payload:
@@ -149,6 +200,8 @@ def api_set_prefs(request: Request, payload: dict = Body(...)):
         if theme not in ("light", "dark"):
             raise HTTPException(400, "theme 只能是 light 或 dark")
         patch["theme"] = theme
+    if "folders" in payload:
+        patch["folders"] = _clean_folders(payload.get("folders"))
     if not patch:
         raise HTTPException(400, "没有可保存的偏好字段")
     try:
@@ -156,7 +209,8 @@ def api_set_prefs(request: Request, payload: dict = Body(...)):
     except auth_mod.AuthError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "hl_colors": prefs.get("hl_colors") or [],
-            "show_zh": prefs.get("show_zh"), "theme": prefs.get("theme")}
+            "show_zh": prefs.get("show_zh"), "theme": prefs.get("theme"),
+            "folders": prefs.get("folders") if isinstance(prefs.get("folders"), list) else []}
 
 
 @router.post("/api/auth/deactivate")

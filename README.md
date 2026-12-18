@@ -1,14 +1,14 @@
 <div align="center">
-  <table border="0" cellspacing="0" cellpadding="0">
+  <table border="0" cellspacing="0" cellpadding="0" style="border: none; border-collapse: collapse; box-shadow: none;">
     <tr>
-      <td align="center" valign="middle">
+      <td align="center" valign="middle" style="border: none; padding: 0;">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="./paper-trans-to-html/frontend/logo/tardigrade3-light.svg">
           <img src="./paper-trans-to-html/frontend/logo/tardigrade3.svg" alt="Tardigrade Logo" width="40" height="40">
         </picture>
       </td>
-      <td align="left" valign="middle">
-        <h2 style="font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', '等线', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade 论文阅读器 · PDF 转 HTML</h2>
+      <td align="left" valign="middle" style="border: none; padding: 0 0 0 8px;">
+        <h2 style="border: none; padding: 0; margin: 0; font-family: 'Segoe Script', 'Ink Free', 'Bradley Hand', 'Comic Sans MS', 'DengXian', '等线', sans-serif; font-weight: 600; letter-spacing: 0.5px;">Tardigrade 论文阅读器 · PDF 转 HTML</h2>
       </td>
     </tr>
   </table>
@@ -399,39 +399,30 @@ LLM目录提取合并到agent技能中，每10页输入提取，避免超长文�
 
 <table>
 	<tr>
-		<td align="center"><img src="./function_display/1.log-in-switch-out.gif" width=400px></td>
-		<td align="center"><img src="./function_display/2.config.gif" width=400px></td>
+		<td align="center"><img src="./function_display/1.login-out.gif" width=400px></td>
+		<td align="center"><img src="./function_display/2.llm-config.gif" width=400px></td>
 	</tr>
 </table>
 
-### 3. 论文载入和删除、标注、笔记和翻译
+### 2. 论文载入和笔记共享
 
 <table>
 	<tr>
-		<td align="center"><img src="./function_display/3.paper-load-del.gif" width=400px></td>
-		<td align="center"><img src="./function_display/4.highlight-mark-translate.gif" width=400px></td>
+		<td align="center"><img src="./function_display/3.paper-load-delete.gif" width=400px></td>
+		<td align="center"><img src="./function_display/6.notes-share.gif" width=400px></td>
 	</tr>
 </table>
 
-### 4. 笔记整理和AI辅助、笔记共享
+### 3. 阅读功能和辅助阅读功能
 
 <table>
 	<tr>
-		<td align="center"><img src="./function_display/5.note-ai-assitant.gif" width=400px></td>
-		<td align="center"><img src="./function_display/6.note-share.gif" width=400px></td>
+		<td align="center"><img src="./function_display/4.reader-functions.gif" width=400px></td>
+		<td align="center"><img src="./function_display/5.assistant-reading.gif" width=400px></td>
 	</tr>
 </table>
 
-### 5. 笔记和内容定位、笔记添加
-
-<table>
-	<tr>
-		<td align="center"><img src="./function_display/7.agent-location.gif" width=400px></td>
-		<td align="center"><img src="./function_display/8.agent-write-notes.gif" width=400px></td>
-	</tr>
-</table>
-
-### 6. 笔记导出功能（图片导出示例）
+### 4. 笔记导出功能（图片导出示例）
 
 Agent 导出笔记图片需要启动沙盒容器 `services/draw_sandbox_service`
 
